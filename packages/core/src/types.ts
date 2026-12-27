@@ -101,6 +101,8 @@ export interface EgressPolicyConfig {
   stripTelemetryHeaders: boolean;
   /** Max outbound request body size in bytes (fail-closed hard bound). */
   maxBodyBytes: number;
+  /** Optional Tier-2 targeted per-host TLS interception allowlist (default empty — never blanket MITM!). */
+  tlsInspectHosts?: string[];
   /** Allow localhost upstream targets ONLY for local integration tests. Never true in production. */
   allowLoopbackUpstreams?: boolean;
 }

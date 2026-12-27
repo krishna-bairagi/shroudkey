@@ -51,7 +51,9 @@ jobs:
         run: |
           bun run build:playground
           test -s apps/playground/public/main.js
-      - name: Verify Local Studio JS syntax & CLI demo
+      - name: Verify Local Studio JS syntax, CLI bundle & demo
         run: |
           node --check apps/studio/studio.js
-          bun run packages/cli/src/index.ts demo
+          bun run build:cli
+          test -s dist/shroudkey.js
+          bun dist/shroudkey.js demo

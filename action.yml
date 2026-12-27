@@ -1,0 +1,62 @@
+name: "ShroudKey PR Security Receipt Verifier"
+description: "Independently verify Ed25519 signed ShroudKey agent flight receipts and enforce zero-exfiltration & zero-MCP-rug-pull CI gates."
+author: "krishna-bairagi"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  receipt:
+    description: "Path to the signed ShroudKey flight receipt JSON file."
+    required: true
+  pubkey:
+    description: "Optional path to pinned Ed25519 public key PEM file to enforce signer trust."
+    required: false
+    default: ""
+  fingerprint:
+    description: "Optional pinned SHA-256 public key fingerprint prefix."
+    required: false
+    default: ""
+  allow-blocked-exfil:
+    description: "Set to 'true' to allow PRs where ShroudKey blocked an exfiltration attempt (default fails CI for security review)."
+    required: false
+    default: "false"
+  allow-blocked-rugpull:
+    description: "Set to 'true' to allow PRs where ShroudKey quarantined an MCP rug-pull (default fails CI for security review)."
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: latest
+
+    - name: Verify ShroudKey Cryptographic Flight Receipt
+      shell: bash
+      env:
+        SHROUDKEY_RECEIPT: ${{ inputs.receipt }}
+        SHROUDKEY_PUBKEY: ${{ inputs.pubkey }}
+        SHROUDKEY_FINGERPRINT: ${{ inputs.fingerprint }}
+        SHROUDKEY_ALLOW_EXFIL: ${{ inputs.allow-blocked-exfil }}
+        SHROUDKEY_ALLOW_RUGPULL: ${{ inputs.allow-blocked-rugpull }}
+        SHROUDKEY_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        (cd "$SHROUDKEY_ACTION_PATH" && (bun install --frozen-lockfile || bun install))
+        ARGS=("ci-check" "$SHROUDKEY_RECEIPT")
+        if [ -n "$SHROUDKEY_PUBKEY" ]; then
+          ARGS+=("--pubkey" "$SHROUDKEY_PUBKEY")
+        fi
+        if [ -n "$SHROUDKEY_FINGERPRINT" ]; then
+          ARGS+=("--fingerprint" "$SHROUDKEY_FINGERPRINT")
+        fi
+        if [ "$SHROUDKEY_ALLOW_EXFIL" = "true" ]; then
+          ARGS+=("--allow-blocked-exfil")
+        fi
+        if [ "$SHROUDKEY_ALLOW_RUGPULL" = "true" ]; then
+          ARGS+=("--allow-blocked-rugpull")
+        fi
+        bun run "$SHROUDKEY_ACTION_PATH/packages/cli/src/index.ts" "${ARGS[@]}"

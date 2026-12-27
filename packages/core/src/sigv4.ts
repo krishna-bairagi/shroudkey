@@ -27,6 +27,8 @@ export interface SigV4RequestInput {
   service: string;
   /** Optional explicit ISO basic timestamp `YYYYMMDDTHHMMSSZ` (deterministic for tests). */
   amzDate?: string;
+  /** For S3 streaming uploads, use literal `UNSIGNED-PAYLOAD` instead of hashing the body. */
+  unsignedPayload?: boolean;
 }
 
 export interface SigV4SignedResult {
@@ -75,12 +77,35 @@ function uriEncodeAws(str: string, encodeSlash = true): string {
   return encodeSlash ? encoded : encoded.replace(/%2F/g, "/");
 }
 
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function buildCanonicalUri(pathname: string, service: string): string {
+  const rawPath = pathname || "/";
+  // Per AWS SigV4 spec: S3 single-encodes decoded segments; non-S3 services URI-encode raw segments directly.
+  const segments = rawPath.split("/");
+  return segments
+    .map((seg) => {
+      if (service.toLowerCase() === "s3") {
+        try {
+          return uriEncodeAws(decodeURIComponent(seg), true);
+        } catch {
+          return uriEncodeAws(seg, true);
+        }
+      }
+      return uriEncodeAws(seg, true);
+    })
+    .join("/");
+}
+
 function buildCanonicalQueryString(url: URL): string {
   const pairs: Array<[string, string]> = [];
   url.searchParams.forEach((value, key) => {
     pairs.push([uriEncodeAws(key, true), uriEncodeAws(value, true)]);
   });
-  pairs.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+  // AWS SigV4 mandates raw UTF-8/ASCII code-point ordering (NEVER localeCompare!)
+  pairs.sort((a, b) => compareAscii(a[0], b[0]) || compareAscii(a[1], b[1]));
   return pairs.map(([k, v]) => `${k}=${v}`).join("&");
 }
 
@@ -116,7 +141,7 @@ export async function signAwsRequestV4(
   const method = req.method.toUpperCase();
   const amzDate = req.amzDate ?? formatAmzDate();
   const dateStamp = amzDate.slice(0, 8);
-  const payloadHash = await sha256Hex(req.body);
+  const payloadHash = req.unsignedPayload ? "UNSIGNED-PAYLOAD" : await sha256Hex(req.body);
 
   // Normalize headers; strip old authorization and set required x-amz-date & host
   const normalized = new Map<string, string>();
@@ -135,7 +160,7 @@ export async function signAwsRequestV4(
   const sortedKeys = Array.from(normalized.keys()).sort();
   const canonicalHeaders = sortedKeys.map((k) => `${k}:${normalized.get(k)!}\n`).join("");
   const signedHeaders = sortedKeys.join(";");
-  const canonicalUri = uriEncodeAws(parsedUrl.pathname || "/", false);
+  const canonicalUri = buildCanonicalUri(parsedUrl.pathname || "/", req.service);
   const canonicalQuery = buildCanonicalQueryString(parsedUrl);
 
   const canonicalRequest = [

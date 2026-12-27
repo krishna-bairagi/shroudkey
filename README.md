@@ -30,6 +30,7 @@ Every developer running autonomous coding agents (`claude --dangerously-skip-per
 3. **3-Tier Zero-Friction Egress Proxy (Zero Global Root CA!):**
    - **Tier 0 (`CONNECT` port 443 only):** SNI/hostname allowlist tunnel (`npm`, `PyPI`, `crates.io`, `github.com` work untouched with zero cert pinning issues) + DNS-rebinding SSRF pinning.
    - **Tier 1 (`http://127.0.0.1:<port>/r/<slug>/...`):** Zero-CA reverse proxy for `anthropic`, `openai`, `stripe`, `github`, and `aws`. Hydrates ghost tokens **strictly inside explicitly permitted headers** (body hydration disabled by default to defeat prompt-echo exfil!), re-signs **AWS SigV4 (`AWS4-HMAC-SHA256`)** while blocking STS credential-minting (`GetSessionToken`, `AssumeRole*`), blocks cross-origin `302` credential redirects, forces `accept-encoding: identity`, and **scrubs reflected real secrets & temporary STS keys out of upstream responses**.
+   - **Tier 2 (`shroudkey trust-ca --enable <host>` — Opt-In Per-Host TLS Inspection):** For arbitrary HTTPS SDKs that ignore `*_BASE_URL`, an ephemeral per-project ECDSA P-256 CA (private key locked inside external `stateDir/ca/` — **never** installed in OS Keychain!) intercepts ONLY explicitly opted-in `egress.tls_inspect_hosts`, running decrypted HTTPS requests through the exact same Ghost-Token hydration, 6-encoding exfil scanner, SigV4 re-signer & response scrubber.
    - **Multi-Encoding Exfil Scanner:** Blocks unauthorized ghost tokens and un-vaulted raw secrets across **raw, URL, double-URL, Base64/Base64URL, Hex, and bounded Gzip** payloads at byte 0.
 4. **MCP Firewall & SHA-256 Tool-Definition Rug-Pull Quarantine (`shroudkey mcp wrap`):** Pins canonical `SHA-256(name, title, description, inputSchema, outputSchema, annotations)` on first `tools/list`. Any silent mid-session mutation immediately strips & quarantines the tool; rejects JSON-RPC batch arrays and unlisted shadow tools.
 5. **Observe-then-Enforce Learning Mode (`shroudkey learn`) + Local Live Web Studio (`shroudkey studio`):** Synthesizes tight `shroudkey.toml` allowlists from one real session; live SSE Web Studio provides 1-click **Hold-for-Approval**, **Kill Switch**, **Shadow-Git Incident Rollback**, and **Ed25519 Signed PR Security Receipts** (`shroudkey verify --pubkey`).
@@ -58,19 +59,36 @@ shroudkey run --studio -- codex
 # 5. Observe-then-enforce learning mode (auto-proposes tight shroudkey.toml additions)
 shroudkey learn -- claude -p "run tests and check dependencies"
 
-# 6. Wrap any stdio MCP server with ghost env & SHA-256 rug-pull defense
+# 6. Install native coding-agent PreToolUse hooks (Claude Code, Codex, OpenCode)
+shroudkey hook install claude
+shroudkey hook install codex
+shroudkey hook install opencode
+
+# 7. Opt a single non-BASE_URL HTTPS host into ephemeral per-project Tier-2 TLS inspection (zero OS Keychain touch!)
+shroudkey trust-ca --enable api.twilio.com
+
+# 8. Wrap any stdio MCP server with ghost env & SHA-256 rug-pull defense
 shroudkey mcp wrap --name docs -- npx -y @modelcontextprotocol/server-fetch
 
-# 7. Export & verify a tamper-evident Ed25519 PR Security Receipt (with pinned trusted signer!)
+# 9. Export & enforce a tamper-evident Ed25519 PR Security Receipt (locally or via 1-line GitHub Action!)
 shroudkey receipt <session-id> --out receipt.json
-shroudkey verify receipt.json --pubkey ~/.shroudkey/trusted.pub.pem
+shroudkey ci-check receipt.json --pubkey ~/.shroudkey/trusted.pub.pem
+```
+
+### 1-Line Reusable GitHub Action (`action.yml`)
+
+```yaml
+- uses: krishna-bairagi/shroudkey@v0.2.0
+  with:
+    receipt: receipt.json
+    pubkey: .github/shroudkey-trusted.pub.pem
 ```
 
 ---
 
 ## Automated 10-Vector Adversarial Red-Team & Security Hardening Suite
 
-Every commit runs **22 test suites (191 assertions)** across **both `macos-latest` (live Seatbelt kernel enforcement) and `ubuntu-latest`** in CI:
+Every commit runs **26 test suites (220+ assertions)** across **Node 22, Node 24, real Linux `bwrap` kernel containment (CI), and Apple Silicon macOS Seatbelt** plus Browser Playground & standalone CLI bundle verification:
 
 | Attack / Failure Vector | Enforcement Layer | CI Result |
 | :--- | :--- | :--- |

@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- **Real Tier-2 Targeted Per-Host TLS Interception (`ProjectCaAuthority` + `shroudkey trust-ca`):**
+  - Generates an ephemeral per-project ECDSA P-256 CA stored strictly inside external `stateDir/ca/` (mode `0600`) — NEVER installed into macOS Keychain or system trust stores.
+  - Exports ONLY the public `.crt` outside `stateDir` to inject via `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and `CURL_CA_BUNDLE` for explicitly opted-in `egress.tls_inspect_hosts`.
+  - Runs decrypted CONNECT streams through the exact same Ghost-Token header-only hydration, 6-encoding exfil scanner, AWS SigV4 re-signer, Hold-for-Approval queue, and reflected-secret response scrubber.
+- **Native Coding Agent Hook Installer & PreToolUse Firewall (`shroudkey hook install claude|codex|opencode` + `shroudkey hook check --stdin`):**
+  - Non-destructively merges a `PreToolUse` hook into `.claude/settings.json` without clobbering existing user hooks, generates `.shroudkey/codex-wrapper.sh` and `.opencode/shroudkey-hook.json`.
+  - Deterministically blocks raw secret exfiltration, `.env` / `~/.aws` / `~/.ssh` / vault reads, `curl --noproxy` / `/dev/tcp/` bypasses, and `shroudkey.toml` tampering with Claude Code exit code `2`.
+- **1-Line Reusable GitHub Action (`action.yml`) & `shroudkey ci-check`:**
+  - Enforces pinned Ed25519 receipt verification, zero-exfiltration and zero-MCP-rug-pull PR gates, and appends Markdown security receipts directly to `$GITHUB_STEP_SUMMARY`.
+- **Standalone CLI Distribution Bundle (`bun run build:cli` -> `dist/shroudkey.js`):**
+  - Verified in CI alongside Browser Playground & Local Studio syntax checks.
+
+### Security & Hardening
+- **Linux `bwrap` Kernel Containment Fix & CI Proof:** Regular files (`.env*`, `~/.netrc`) are now masked with `--ro-bind /dev/null` instead of `--tmpfs`, and real Linux `bwrap` red-team containment tests execute on every Ubuntu CI run.
+- **AWS SigV4 Codex P1 Hardening:** Replaced `localeCompare` with raw ASCII byte-order sorting for canonical query strings (including duplicate parameter keys), added S3 single-encode vs non-S3 double-encode canonical URI rules, and supported `UNSIGNED-PAYLOAD` for S3 uploads.
+- **MCP Stdio Proxy Hardening:** Added `StringDecoder("utf8")` to safely reassemble multi-byte UTF-8 characters split across pipe chunks and enforced a 4 MiB per-frame DoS cap.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

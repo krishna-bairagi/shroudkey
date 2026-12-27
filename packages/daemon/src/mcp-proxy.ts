@@ -12,6 +12,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import {
   GhostBroker,
   McpGuard,
@@ -66,9 +67,28 @@ export class McpStdioProxy {
     });
     this.child = child;
 
+    const MAX_LINE_BYTES = 4 * 1024 * 1024; // 4 MiB DoS cap per JSON-RPC frame
+    const clientDecoder = new StringDecoder("utf8");
     let clientBuf = "";
+    let clientDiscarding = false;
     clientIn.on("data", (chunk: Buffer | string) => {
-      clientBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const text = typeof chunk === "string" ? chunk : clientDecoder.write(chunk);
+      if (clientDiscarding) {
+        const nlIdx = text.indexOf("\n");
+        if (nlIdx === -1) return;
+        clientDiscarding = false;
+        clientBuf = text.slice(nlIdx + 1);
+      } else {
+        clientBuf += text;
+      }
+      if (clientBuf.length > MAX_LINE_BYTES && !clientBuf.includes("\n")) {
+        clientBuf = "";
+        clientDiscarding = true;
+        clientOut.write(
+          JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "[ShroudKey] MCP frame exceeded 4 MiB safety limit" } }) + "\n"
+        );
+        return;
+      }
       let nl = clientBuf.indexOf("\n");
       while (nl !== -1) {
         const line = clientBuf.slice(0, nl).trim();
@@ -84,9 +104,27 @@ export class McpStdioProxy {
       }
     });
 
+    const serverDecoder = new StringDecoder("utf8");
     let serverBuf = "";
+    let serverDiscarding = false;
     child.stdout.on("data", (chunk: Buffer) => {
-      serverBuf += chunk.toString("utf8");
+      const text = serverDecoder.write(chunk);
+      if (serverDiscarding) {
+        const nlIdx = text.indexOf("\n");
+        if (nlIdx === -1) return;
+        serverDiscarding = false;
+        serverBuf = text.slice(nlIdx + 1);
+      } else {
+        serverBuf += text;
+      }
+      if (serverBuf.length > MAX_LINE_BYTES && !serverBuf.includes("\n")) {
+        serverBuf = "";
+        serverDiscarding = true;
+        clientOut.write(
+          JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32004, message: "[ShroudKey] Dropped oversized MCP server frame (>4 MiB)" } }) + "\n"
+        );
+        return;
+      }
       let nl = serverBuf.indexOf("\n");
       while (nl !== -1) {
         const line = serverBuf.slice(0, nl).trim();
@@ -250,10 +288,22 @@ export class McpStdioProxy {
   private async handleServerMessage(rawLine: string, clientOut: Writable): Promise<void> {
     let msg: JsonRpcMessage;
     try {
-      msg = JSON.parse(rawLine) as JsonRpcMessage;
+      const parsed: unknown = JSON.parse(rawLine);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error("Non-object server JSON-RPC frame");
+      }
+      msg = parsed as JsonRpcMessage;
     } catch {
-      const scrubbed = this.opts.broker.scrubResponseString(rawLine);
-      clientOut.write(scrubbed.scrubbed + "\n");
+      // Fail closed: NEVER forward malformed/non-JSON server lines raw (prevents lenient-parser rug-pull bypasses!)
+      await this.opts.store.appendEvent({
+        sessionId: this.opts.sessionId,
+        kind: "mcp_tool_blocked",
+        severity: "high",
+        actor: `mcp:${this.opts.serverName}`,
+        action: "deny",
+        ruleId: "mcp.invalid_server_json",
+        summary: `Dropped malformed non-JSON MCP server frame from ${this.opts.serverName}`,
+      });
       return;
     }
 

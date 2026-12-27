@@ -17,23 +17,33 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import net from "node:net";
 import type { Duplex } from "node:stream";
+import tls from "node:tls";
 import {
   GhostBroker,
   evaluateEgressRequest,
+  hostMatchesPattern,
   isPrivateOrReservedIp,
   parseSigV4Authorization,
   scanBytesForLeaks,
   scanPayloadForLeaks,
   signAwsRequestV4,
   validateRedirectHop,
+  type EgressTier,
   type ShroudConfig,
 } from "@shroudkey/core";
 import type { ApprovalQueue } from "./approvals.ts";
 import type { FlightStore } from "./store.ts";
+import type { ProjectCaAuthority } from "./tls-ca.ts";
 
 export interface RouteMount {
   slug: string;
   upstreamBaseUrl: string;
+}
+
+export interface Tier2UpstreamOverride {
+  host: string;
+  port: number;
+  rejectUnauthorized?: boolean;
 }
 
 export interface ShroudProxyOptions {
@@ -46,6 +56,10 @@ export interface ShroudProxyOptions {
   extraRoutes?: RouteMount[];
   port?: number;
   maxResponseBytes?: number;
+  /** Optional Tier-2 ephemeral project CA for explicitly opted-in `egress.tlsInspectHosts`. */
+  caAuthority?: ProjectCaAuthority;
+  /** Test-only loopback upstream override for Tier-2 HTTPS hosts (requires `allowLoopbackUpstreams=true`). */
+  tier2UpstreamOverrides?: Record<string, Tier2UpstreamOverride>;
 }
 
 const DEFAULT_SLUGS: Record<string, string> = {
@@ -187,6 +201,8 @@ function detectForbiddenStsAction(parsedUrl: URL, bodyText: string): string | nu
 
 export class ShroudProxyServer {
   private readonly server: http.Server;
+  private readonly tier2HttpServer: http.Server;
+  private readonly tier2SocketTargets = new WeakMap<net.Socket, { host: string; port: number }>();
   private readonly opts: ShroudProxyOptions;
   private readonly routeMap = new Map<string, string>();
   private boundPort = 0;
@@ -209,6 +225,45 @@ export class ShroudProxyServer {
     this.server = http.createServer((req, res) => {
       this.handleHttpRequest(req, res).catch((err) => {
         sendJsonError(res, 500, "SHROUDKEY_PROXY_ERROR", err instanceof Error ? err.message : String(err));
+      });
+    });
+
+    // Internal non-listening HTTP/1.1 parser for Tier-2 decrypted TLS CONNECT streams
+    this.tier2HttpServer = http.createServer((req, res) => {
+      const target = this.tier2SocketTargets.get(req.socket);
+      if (!target) {
+        sendJsonError(res, 500, "TIER2_MISSING_TARGET", "Missing Tier-2 CONNECT target context");
+        return;
+      }
+      // Enforce strict CONNECT-host == Host-header == request-target consistency (prevents domain fronting!)
+      const reqHostHeader = String(req.headers.host ?? "").trim().toLowerCase();
+      if (reqHostHeader) {
+        const hdrHost = reqHostHeader.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+        if (hdrHost !== target.host) {
+          sendJsonError(res, 400, "TIER2_HOST_MISMATCH", `Host header (${hdrHost}) does not match CONNECT tunnel target (${target.host})`);
+          return;
+        }
+      }
+
+      const rawPath = req.url ?? "/";
+      let originPath = rawPath;
+      if (/^https?:\/\//i.test(rawPath)) {
+        try {
+          const parsedAbs = new URL(rawPath);
+          if (parsedAbs.hostname.toLowerCase() !== target.host) {
+            sendJsonError(res, 400, "TIER2_HOST_MISMATCH", `Absolute request URL host (${parsedAbs.hostname}) does not match CONNECT target (${target.host})`);
+            return;
+          }
+          originPath = parsedAbs.pathname + parsedAbs.search;
+        } catch {
+          sendJsonError(res, 400, "MALFORMED_URL", `Malformed Tier-2 request target: ${rawPath}`);
+          return;
+        }
+      }
+      const portPart = target.port === 443 ? "" : `:${target.port}`;
+      const targetUrlStr = `https://${target.host}${portPart}${originPath.startsWith("/") ? originPath : `/${originPath}`}`;
+      this.processInspectedRequest(req, res, targetUrlStr, "tier2_tls_inspect").catch((err) => {
+        sendJsonError(res, 500, "SHROUDKEY_TIER2_ERROR", err instanceof Error ? err.message : String(err));
       });
     });
 
@@ -268,8 +323,16 @@ export class ShroudProxyServer {
       return;
     }
 
+    const lowerHost = host.toLowerCase();
+    const hasLoopbackOverride =
+      Boolean(this.opts.config.egress.allowLoopbackUpstreams) &&
+      Boolean(this.opts.tier2UpstreamOverrides?.[lowerHost]);
+    const shouldInspectTls =
+      Boolean(this.opts.caAuthority) &&
+      (this.opts.config.egress.tlsInspectHosts ?? []).some((pat) => hostMatchesPattern(lowerHost, pat));
+
     // Restrict CONNECT strictly to port 443 (blocks SSH port-22 tunneling or arbitrary internal port scanning!)
-    if (port !== 443) {
+    if (port !== 443 && !(shouldInspectTls && hasLoopbackOverride)) {
       await this.opts.store.appendEvent({
         sessionId: this.opts.sessionId,
         kind: "egress_blocked",
@@ -287,7 +350,8 @@ export class ShroudProxyServer {
     }
 
     const syntheticUrl = `https://${host.includes(":") ? `[${host}]` : host}:${port}/`;
-    const decision = evaluateEgressRequest(this.opts.config, syntheticUrl, "CONNECT", "tier0_connect", false);
+    const tierForConnect: EgressTier = shouldInspectTls ? "tier2_tls_inspect" : "tier0_connect";
+    const decision = evaluateEgressRequest(this.opts.config, syntheticUrl, "CONNECT", tierForConnect, false);
 
     if (decision.action === "deny") {
       await this.opts.store.appendEvent({
@@ -303,6 +367,74 @@ export class ShroudProxyServer {
       });
       clientSocket.write("HTTP/1.1 403 Forbidden\r\nX-ShroudKey-Action: blocked\r\n\r\n");
       clientSocket.destroy();
+      return;
+    }
+
+    if (decision.action === "ask") {
+      const resolution = await this.opts.approvals.requestApproval({
+        sessionId: this.opts.sessionId,
+        kind: "egress_write",
+        title: `CONNECT tunnel to ${host}:${port}`,
+        detail: decision.reason,
+        targetHost: host,
+        method: "CONNECT",
+      });
+      if (resolution !== "approved_once" && resolution !== "approved_session") {
+        await this.opts.store.appendEvent({
+          sessionId: this.opts.sessionId,
+          kind: "egress_blocked",
+          severity: "high",
+          actor: this.opts.actor,
+          action: "deny",
+          targetHost: host,
+          method: "CONNECT",
+          ruleId: "approval_denied",
+          summary: `CONNECT ${host}:${port} denied (${resolution})`,
+        });
+        clientSocket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        clientSocket.destroy();
+        return;
+      }
+    }
+
+    // Tier-2 Targeted Per-Host TLS Interception (opt-in hosts ONLY via ProjectCaAuthority!)
+    if (shouldInspectTls && this.opts.caAuthority) {
+      if (!hasLoopbackOverride) {
+        const resolved = await resolveAndVerifyPeerIp(host, Boolean(this.opts.config.egress.allowLoopbackUpstreams));
+        if (!resolved.ok) {
+          await this.opts.store.appendEvent({
+            sessionId: this.opts.sessionId,
+            kind: "egress_blocked",
+            severity: "critical",
+            actor: this.opts.actor,
+            action: "deny",
+            targetHost: host,
+            method: "CONNECT",
+            ruleId: "egress.dns_ssrf_guard",
+            summary: `Tier-2 CONNECT ${host}:${port} BLOCKED — ${resolved.reason}`,
+          });
+          clientSocket.write("HTTP/1.1 403 Forbidden\r\nX-ShroudKey-Action: blocked\r\n\r\n");
+          clientSocket.destroy();
+          return;
+        }
+      }
+
+      const leaf = this.opts.caAuthority.getLeafCertForHost(lowerHost);
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: shroudkey-tier2\r\n\r\n");
+      if (head.length > 0) {
+        clientSocket.unshift(head);
+      }
+
+      const tlsSocket = new tls.TLSSocket(clientSocket, {
+        isServer: true,
+        key: leaf.keyPem,
+        cert: leaf.certPem,
+      });
+      this.tier2SocketTargets.set(tlsSocket, { host: lowerHost, port });
+      tlsSocket.on("error", () => {
+        if (!tlsSocket.destroyed) tlsSocket.destroy();
+      });
+      this.tier2HttpServer.emit("connection", tlsSocket);
       return;
     }
 
@@ -383,7 +515,6 @@ export class ShroudProxyServer {
   /** Tier 1 BASE_URL Reverse Proxy (`/r/<slug>/...`) + Forward HTTP Proxy (`http://...`). */
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const rawReqUrl = req.url ?? "/";
-    const method = (req.method ?? "GET").toUpperCase();
 
     if (rawReqUrl === "/_shroudkey/health") {
       const payload = JSON.stringify({ status: "ok", port: this.boundPort });
@@ -393,7 +524,7 @@ export class ShroudProxyServer {
     }
 
     let targetUrlStr: string;
-    let tier: "tier1_base_url" | "tier0_connect" = "tier0_connect";
+    let tier: EgressTier = "tier0_connect";
 
     if (rawReqUrl.startsWith("/r/")) {
       tier = "tier1_base_url";
@@ -413,6 +544,18 @@ export class ShroudProxyServer {
       sendJsonError(res, 400, "INVALID_PROXY_URL", `Expected /r/<slug>/... or full proxy URL, got: ${rawReqUrl}`);
       return;
     }
+
+    await this.processInspectedRequest(req, res, targetUrlStr, tier);
+  }
+
+  /** Shared L7 Inspection Pipeline used by Tier-1 BASE_URL, Forward HTTP, AND Tier-2 TLS Inspection! */
+  private async processInspectedRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    targetUrlStr: string,
+    tier: EgressTier
+  ): Promise<void> {
+    const method = (req.method ?? "GET").toUpperCase();
 
     let bodyBuf: Buffer;
     try {
@@ -524,7 +667,13 @@ export class ShroudProxyServer {
     }
 
     // 2b. DNS-REBINDING & nip.io SSRF CHECK BEFORE CONNECTING UPSTREAM!
-    const peer = await resolveAndVerifyPeerIp(targetHost, Boolean(this.opts.config.egress.allowLoopbackUpstreams));
+    const override =
+      tier === "tier2_tls_inspect" && this.opts.config.egress.allowLoopbackUpstreams
+        ? this.opts.tier2UpstreamOverrides?.[targetHost]
+        : undefined;
+    const peer = override
+      ? ({ ok: true as const, ip: override.host, family: (net.isIP(override.host) === 6 ? 6 : 4) as 4 | 6 })
+      : await resolveAndVerifyPeerIp(targetHost, Boolean(this.opts.config.egress.allowLoopbackUpstreams));
     if (!peer.ok) {
       await this.opts.store.appendEvent({
         sessionId: this.opts.sessionId,
@@ -797,7 +946,13 @@ export class ShroudProxyServer {
 
     // 5. FORWARD UPSTREAM DIRECTLY TO VERIFIED PINNED IP (zero DNS rebinding!)
     const maxResBytes = this.opts.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
-    const port = parsedTarget.port ? Number(parsedTarget.port) : parsedTarget.protocol === "https:" ? 443 : 80;
+    const port = override
+      ? override.port
+      : parsedTarget.port
+        ? Number(parsedTarget.port)
+        : parsedTarget.protocol === "https:"
+          ? 443
+          : 80;
     const reqOpts = {
       host: peer.ip,
       family: peer.family,
@@ -805,7 +960,9 @@ export class ShroudProxyServer {
       path: targetPath,
       method,
       headers: outHeaders,
-      ...(parsedTarget.protocol === "https:" ? { servername: targetHost, rejectUnauthorized: true } : {}),
+      ...(parsedTarget.protocol === "https:"
+        ? { servername: targetHost, rejectUnauthorized: override?.rejectUnauthorized ?? true }
+        : {}),
     };
 
     const transport = parsedTarget.protocol === "https:" ? https : http;

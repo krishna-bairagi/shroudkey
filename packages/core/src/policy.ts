@@ -106,6 +106,7 @@ export function createDefaultConfig(presets: string[] = ["llm-apis", "dev-node",
       ],
       stripTelemetryHeaders: true,
       maxBodyBytes: 10 * 1024 * 1024, // 10 MiB hard bound
+      tlsInspectHosts: [],
     },
     mcp: {
       defaultAction: "ask",
@@ -255,6 +256,9 @@ export function serializeShroudToml(config: ShroudConfig): string {
     `max_body_bytes = ${config.egress.maxBodyBytes}`,
     `allow_hosts = ${arr(config.egress.allowHosts)}`,
     `deny_hosts = ${arr(config.egress.denyHosts)}`,
+    ...(config.egress.tlsInspectHosts && config.egress.tlsInspectHosts.length > 0
+      ? [`tls_inspect_hosts = ${arr(config.egress.tlsInspectHosts)}`]
+      : []),
     "",
     "[mcp]",
     `default_action = ${q(config.mcp.defaultAction)}`,
@@ -382,6 +386,7 @@ export function parseShroudToml(tomlText: string): ShroudConfig {
       else if (key === "max_body_bytes" && typeof val === "number" && val > 0) cfg.egress.maxBodyBytes = val;
       else if (key === "allow_hosts" && Array.isArray(val)) cfg.egress.allowHosts = val.map(String);
       else if (key === "deny_hosts" && Array.isArray(val)) cfg.egress.denyHosts = val.map(String);
+      else if (key === "tls_inspect_hosts" && Array.isArray(val)) cfg.egress.tlsInspectHosts = val.map(String);
       else if (key === "allow_loopback_upstreams" && typeof val === "boolean") cfg.egress.allowLoopbackUpstreams = val;
       else throw new Error(`Line ${lineNo}: invalid [egress] key ${key}`);
     } else if (section === "mcp") {

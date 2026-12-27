@@ -1,8 +1,11 @@
 {
   "name": "shroudkey-monorepo",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-Docker Ghost-Token Secret Broker, 3-Tier Egress Proxy, MCP Rug-Pull Firewall & Ed25519 Flight Recorder for AI Coding Agents.",
+  "bin": {
+    "shroudkey": "./dist/shroudkey.js"
+  },
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -13,6 +16,7 @@
     "test:unit": "bun test tests/unit",
     "test:integration": "bun test tests/integration",
     "test:redteam": "bun test tests/redteam",
+    "build:cli": "bun build packages/cli/src/index.ts --outfile dist/shroudkey.js --target bun",
     "build:playground": "bun build apps/playground/src/main.ts --outdir apps/playground/public --target browser --minify",
     "studio": "bun run packages/cli/src/index.ts studio"
   },

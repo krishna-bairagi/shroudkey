@@ -24,6 +24,7 @@ import {
   FlightStore,
   LocalVault,
   McpStdioProxy,
+  ProjectCaAuthority,
   ShroudProxyServer,
   StudioControlServer,
   createWorkspaceCheckpoint,
@@ -32,8 +33,9 @@ import {
   spawnSandboxed,
 } from "@shroudkey/daemon";
 import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.ts";
+import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 function shroudDir(cwd: string): string {
   // Store vault, master key, SQLite flight DB & shadow git OUTSIDE the workspace!
@@ -78,9 +80,13 @@ COMMANDS:
   learn -- <cmd...>         Observe-then-enforce session; proposes tight shroudkey.toml additions
   mcp wrap -- <cmd...>      Wrap a stdio MCP server with ghost env & SHA-256 rug-pull firewall
   scan [dir]                Scan repo & .claude/settings.local.json for leaked raw credentials
+  trust-ca [opts]           Manage ephemeral per-project Tier-2 TLS CA (--enable <host> | --status | --rotate)
+  hook install <target>     Install PreToolUse guard for claude, codex, or opencode
+  hook check --stdin        Evaluate a PreToolUse JSON payload (exit 2 blocks tool call)
   studio [--port 7331]      Launch live interactive ShroudKey Web Studio
   receipt <session-id>      Export signed Ed25519 PR Security Receipt (--out file.json | --markdown)
   verify <receipt.json>     Independently verify SHA-256 flight chain & Ed25519 signature
+  ci-check <receipt.json>   Enforce cryptographic receipt & zero-exfil/rug-pull PR gates in CI
   rollback <session-id>     1-click restore workspace to pre-session Shadow-Git checkpoint
   demo                      Run instant (<1s) zero-credential attack & defense demonstration
 `);
@@ -275,6 +281,12 @@ async function cmdRun(cwd: string, args: string[], forceLearn = false): Promise<
     pid: null,
   });
 
+  const hasTier2Hosts = (cfg.egress.tlsInspectHosts ?? []).length > 0;
+  const caAuthority = hasTier2Hosts ? new ProjectCaAuthority(sdir) : undefined;
+  const caStatus = caAuthority ? caAuthority.ensureInitialized() : undefined;
+  const publicCaCertPath = caStatus?.publicCertPath;
+  const publicCombinedCaBundlePath = caStatus?.combinedBundlePath;
+
   const proxy = new ShroudProxyServer({
     sessionId,
     actor: agent,
@@ -282,6 +294,7 @@ async function cmdRun(cwd: string, args: string[], forceLearn = false): Promise<
     broker,
     store,
     approvals,
+    caAuthority,
   });
   const proxyPort = await proxy.start();
 
@@ -315,7 +328,10 @@ async function cmdRun(cwd: string, args: string[], forceLearn = false): Promise<
     console.error(`[shroudkey] Live Web Studio: ${studio.url}`);
   }
 
-  const agentEnv = buildSandboxedAgentEnv(process.env, broker, proxyPort);
+  const agentEnv = buildSandboxedAgentEnv(process.env, broker, proxyPort, {
+    publicCaCertPath,
+    publicCombinedCaBundlePath,
+  });
   managedProc = spawnSandboxed({
     command,
     args: cmdArgs,
@@ -528,6 +544,158 @@ async function cmdDemo(): Promise<number> {
   return 0;
 }
 
+async function cmdTrustCa(cwd: string, args: string[]): Promise<number> {
+  const sdir = shroudDir(cwd);
+  const ca = new ProjectCaAuthority(sdir);
+
+  const enableIdx = args.indexOf("--enable");
+  if (enableIdx !== -1) {
+    const rawHost = args[enableIdx + 1] ?? "";
+    const host = rawHost.trim().toLowerCase();
+    // Validate strict hostname or subdomain wildcard (reject flags like --rotate or overly broad *.com!)
+    const validExact = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host);
+    const validWildcard = /^\*\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host);
+    if (!validExact && !validWildcard) {
+      console.error(`Invalid host for Tier-2 TLS inspection: ${rawHost || "(missing)"} (expected e.g. api.twilio.com or *.twilio.com)`);
+      return 2;
+    }
+    const st = ca.ensureInitialized();
+    const cfg = loadOrDefaultConfig(cwd);
+    const list = new Set(cfg.egress.tlsInspectHosts ?? []);
+    list.add(host);
+    cfg.egress.tlsInspectHosts = Array.from(list);
+    writeFileSync(configPath(cwd), serializeShroudToml(cfg), "utf8");
+    console.log(`Enabled Tier-2 targeted TLS inspection for host: ${host}`);
+    console.log(`  Project CA fingerprint: ${st.fingerprintSha256?.slice(0, 24)}...`);
+    console.log(`  Public CA cert (never installed in OS Keychain): ${st.publicCertPath}`);
+    console.log(`  Note: Ensure ${host} is also permitted in shroudkey.toml [egress].allow_hosts or [[secrets.scopes]].`);
+    return 0;
+  }
+
+  if (args.includes("--rotate")) {
+    const st = ca.rotate();
+    console.log(`Rotated ephemeral project CA (fingerprint=${st.fingerprintSha256?.slice(0, 24)}...)`);
+    console.log(`  Public CA cert (child-only): ${st.publicCertPath}`);
+    return 0;
+  }
+
+  const st = args.includes("--init") ? ca.ensureInitialized() : ca.status();
+  console.log(JSON.stringify(st, null, 2));
+  return 0;
+}
+
+async function cmdHook(cwd: string, args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub === "install") {
+    const target = args[1] as HookTarget | undefined;
+    if (target !== "claude" && target !== "codex" && target !== "opencode") {
+      console.error("Usage: shroudkey hook install <claude|codex|opencode>");
+      return 2;
+    }
+    const res = installHarnessHook(target, cwd);
+    console.log(res.instructions);
+    return 0;
+  }
+  if (sub === "check") {
+    try {
+      let rawInput = "";
+      const payloadIdx = args.indexOf("--payload");
+      if (payloadIdx !== -1 && args[payloadIdx + 1]) {
+        rawInput = args[payloadIdx + 1]!;
+      } else {
+        const chunks: Buffer[] = [];
+        for await (const chunk of process.stdin) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        }
+        rawInput = Buffer.concat(chunks).toString("utf8");
+      }
+
+      const parsed: unknown = JSON.parse(rawInput || "{}");
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        console.log(
+          JSON.stringify({
+            decision: "block",
+            ruleId: "hook.invalid_payload",
+            reason: "Expected JSON object for PreToolUse payload",
+            enforced_by: "shroudkey",
+          })
+        );
+        return 2;
+      }
+
+      const decision = evaluatePreToolUseHook(parsed as PreToolUsePayload);
+      console.log(JSON.stringify(decision));
+      return decision.decision === "block" ? 2 : 0;
+    } catch (err) {
+      // Fail-closed: exit 2 blocks the tool call in Claude Code if hook input/parsing fails!
+      console.log(
+        JSON.stringify({
+          decision: "block",
+          ruleId: "hook.fail_closed",
+          reason: `Hook check failed closed: ${err instanceof Error ? err.message : String(err)}`,
+          enforced_by: "shroudkey",
+        })
+      );
+      return 2;
+    }
+  }
+  console.error("Usage: shroudkey hook <install claude|codex|opencode | check --stdin>");
+  return 2;
+}
+
+async function cmdCiCheck(cwd: string, args: string[]): Promise<number> {
+  const file = args[0];
+  if (!file) {
+    console.error(
+      "Usage: shroudkey ci-check <receipt.json> [--pubkey <pub.pem>] [--fingerprint <hex>] [--allow-blocked-exfil] [--allow-blocked-rugpull] [--summary-out <file.md>]"
+    );
+    return 2;
+  }
+  const receipt = JSON.parse(readFileSync(resolve(cwd, file), "utf8")) as SignedFlightReceipt;
+  const pubIdx = args.indexOf("--pubkey");
+  const fpIdx = args.indexOf("--fingerprint");
+  const summaryOutIdx = args.indexOf("--summary-out");
+  const expectedPublicKeyPem = pubIdx !== -1 && args[pubIdx + 1] ? readFileSync(resolve(cwd, args[pubIdx + 1]!), "utf8") : undefined;
+  const expectedKeyFingerprint = fpIdx !== -1 && args[fpIdx + 1] ? args[fpIdx + 1] : undefined;
+  const allowBlockedExfil = args.includes("--allow-blocked-exfil");
+  const allowBlockedRugpull = args.includes("--allow-blocked-rugpull");
+  const allowUnpinned = args.includes("--allow-unpinned");
+
+  const ver = await verifySignedReceipt(receipt, { expectedPublicKeyPem, expectedKeyFingerprint });
+  const failures: string[] = [];
+  if (!ver.valid) {
+    failures.push(`Cryptographic verification failed: ${ver.reason}`);
+  }
+  if (!ver.trustedSigner && !allowUnpinned) {
+    failures.push("Unpinned receipt signer — pass --pubkey <pub.pem> or --fingerprint <hex> (or --allow-unpinned for local dev)");
+  }
+  if (!allowBlockedExfil && receipt.stats.exfilBlocked > 0) {
+    failures.push(`Receipt recorded ${receipt.stats.exfilBlocked} blocked exfiltration attempt(s) — manual security review required`);
+  }
+  if (!allowBlockedRugpull && receipt.stats.mcpRugPullsBlocked > 0) {
+    failures.push(`Receipt recorded ${receipt.stats.mcpRugPullsBlocked} quarantined MCP rug-pull(s) — inspect server definition diff`);
+  }
+
+  const statusEmoji = failures.length === 0 ? "PASS" : "FAIL";
+  const md = [
+    formatMarkdownReceipt(receipt),
+    "",
+    `**CI Gate Verdict:** \`${statusEmoji}\` (Signer Trust: \`${ver.trustedSigner ? "pinned" : "self-signed"}\`, Fingerprint: \`${ver.keyFingerprint.slice(0, 16)}…\`)`,
+    ...(failures.length > 0 ? ["", "**Gate Failures:**", ...failures.map((f) => `- ${f}`)] : []),
+  ].join("\n") + "\n";
+
+  const summaryTarget =
+    summaryOutIdx !== -1 && args[summaryOutIdx + 1]
+      ? resolve(cwd, args[summaryOutIdx + 1]!)
+      : process.env["GITHUB_STEP_SUMMARY"];
+  if (summaryTarget) {
+    writeFileSync(summaryTarget, md, { encoding: "utf8", flag: "a" });
+  }
+
+  console.log(JSON.stringify({ status: statusEmoji, verification: ver, failures }, null, 2));
+  return failures.length === 0 ? 0 : 1;
+}
+
 export async function main(argv: string[] = process.argv.slice(2), cwd: string = process.cwd()): Promise<number> {
   const cmd = argv[0];
   if (!cmd || cmd === "--help" || cmd === "-h") {
@@ -565,6 +733,12 @@ export async function main(argv: string[] = process.argv.slice(2), cwd: string =
       }
       return 1;
     }
+    case "trust-ca":
+      return cmdTrustCa(cwd, argv.slice(1));
+    case "hook":
+      return cmdHook(cwd, argv.slice(1));
+    case "ci-check":
+      return cmdCiCheck(cwd, argv.slice(1));
     case "studio":
       return cmdStudio(cwd, argv.slice(1));
     case "receipt": {

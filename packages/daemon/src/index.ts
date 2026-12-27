@@ -6,3 +6,4 @@ export * from "./proxy.ts";
 export * from "./mcp-proxy.ts";
 export * from "./rollback.ts";
 export * from "./server.ts";
+export * from "./tls-ca.ts";

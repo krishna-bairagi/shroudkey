@@ -46,7 +46,8 @@ export function detectHarnessName(command: string): KnownHarness {
 export function buildSandboxedAgentEnv(
   baseEnv: NodeJS.ProcessEnv,
   broker: GhostBroker,
-  proxyPort: number
+  proxyPort: number,
+  options?: { publicCaCertPath?: string; publicCombinedCaBundlePath?: string }
 ): Record<string, string> {
   const clean: Record<string, string> = {};
   const vaultedNames = new Set(broker.listPublicRecords().map((r) => r.name));
@@ -87,6 +88,16 @@ export function buildSandboxedAgentEnv(
   }
   if (hasProvider("github")) {
     clean["GITHUB_API_URL"] = `${proxyUrl}/r/github`;
+  }
+
+  if (options?.publicCaCertPath) {
+    // NODE_EXTRA_CA_CERTS appends to system roots; SSL_CERT_FILE / CURL_CA_BUNDLE / REQUESTS_CA_BUNDLE
+    // use the combined (system roots + project CA) bundle so non-inspected HTTPS hosts verify cleanly!
+    clean["NODE_EXTRA_CA_CERTS"] = options.publicCaCertPath;
+    const bundlePath = options.publicCombinedCaBundlePath ?? options.publicCaCertPath;
+    clean["SSL_CERT_FILE"] = bundlePath;
+    clean["REQUESTS_CA_BUNDLE"] = bundlePath;
+    clean["CURL_CA_BUNDLE"] = bundlePath;
   }
 
   clean["SHROUDKEY_ACTIVE"] = "1";
