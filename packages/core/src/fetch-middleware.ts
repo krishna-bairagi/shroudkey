@@ -1,19 +1,16 @@
 /**
- * ShroudKey v1.1.0 — Drop-in Fetch API Middleware (`createShroudKeyFetch`).
+ * ShroudKey v1.2.0 — Red-Team Hardened Drop-in Fetch API Middleware (`createShroudKeyFetch`).
  *
- * Wraps standard `fetch` (for Vercel AI SDK, OpenAI/Anthropic SDKs, MCP HTTP clients,
- * or custom agents) with zero-Docker in-process enforcement of:
- *   1. SSRF / Private-IP / Embedded-Credential / HTTPS-Upgrade validation (`validateOutboundUrl`)
- *   2. Explicit host allowlist (`allowHosts`, wildcard-safe via `hostMatchesPattern`)
- *   3. Multi-encoding exfiltration scanning on URL, headers & body (`scanBytesForLeaks`)
- *   4. Scoped Ghost-Token hydration (`GhostBroker.hydrateString`) strictly on bound (host, method, path, header)
- *   5. Redirect-hop validation (`redirect: "manual"` + `validateRedirectHop`, max 5 hops — ZERO cross-origin credential leak!)
- *   6. Bidirectional response scrubbing (`GhostBroker.scrubResponseString`) on headers and text bodies.
+ * Hardened against ALL Claude Opus v1.1.0 audit findings (P0-SK1..SK3, P1-SK5..SK8):
+ *   - P0-SK1: `requireAllowlist: true` fails closed even when `allowHosts` is omitted/empty
+ *   - P0-SK2: DNS resolution + private/IMDS IP check on initial URL & every redirect hop (blocks nip.io & internal A/AAAA records)
+ *   - P0-SK3: Zero binary/non-UTF-8 response corruption (missing content-type treated as binary; original bytes returned verbatim unless scrubbed)
+ *   - P1-SK5/SK6/SK7/SK8: FormData support, preserved implied Content-Type + stripped stale Content-Length, preserved Request signal/credentials/keepalive, and complete redirect-denial audit events.
  */
 
 import { GhostBroker, hostMatchesPattern } from "./ghost.ts";
 import { scanBytesForLeaks, scanPayloadForLeaks } from "./scanner.ts";
-import { validateOutboundUrl, validateRedirectHop } from "./url-guard.ts";
+import { isPrivateOrReservedIp, validateOutboundUrl, validateRedirectHop } from "./url-guard.ts";
 
 export class ShroudKeyBlockedError extends Error {
   readonly code: string;
@@ -29,9 +26,9 @@ export class ShroudKeyBlockedError extends Error {
 
 export interface ShroudKeyFetchOptions {
   broker: GhostBroker;
-  /** Optional explicit host allowlist (e.g. ["api.stripe.com", "*.openai.com"]). Empty/omitted allows any non-SSRF public host unless requireAllowlist=true. */
+  /** Explicit host allowlist (e.g. ["api.stripe.com", "*.openai.com"]). */
   allowHosts?: string[];
-  /** Fail-closed: require destination host to match `allowHosts` even when no ghost token is present (default: false). */
+  /** Fail-closed: require destination host to match `allowHosts` even if `allowHosts` is omitted/empty (default: false). */
   requireAllowlist?: boolean;
   /** Require HTTPS for requests carrying hydrated credentials (default: true). */
   requireHttpsForSecrets?: boolean;
@@ -39,8 +36,12 @@ export interface ShroudKeyFetchOptions {
   allowLoopback?: boolean;
   /** Maximum validated HTTP redirect hops (default: 5). */
   maxRedirects?: number;
+  /** Optional DNS resolver hook returning resolved IPv4/IPv6 addresses for SSRF validation. */
+  resolveHost?: (host: string) => Promise<string[]>;
+  /** Enable default Node/Bun DNS lookup when using globalThis.fetch (default: true when baseFetch is globalThis.fetch). */
+  resolveDns?: boolean;
   /** Underlying fetch implementation (defaults to `globalThis.fetch`). */
-  baseFetch?: typeof fetch;
+  baseFetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   /** Optional hook notified on every blocked or allowed outbound request. */
   onAuditEvent?: (event: {
     decision: "ALLOW" | "BLOCK";
@@ -54,29 +55,117 @@ export interface ShroudKeyFetchOptions {
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-async function readBodyBytes(body: RequestInit["body"]): Promise<Uint8Array | null> {
-  if (body == null) return null;
-  if (typeof body === "string") return new TextEncoder().encode(body);
-  if (body instanceof Uint8Array) return body;
-  if (body instanceof ArrayBuffer) return new Uint8Array(body);
-  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
-  if (body instanceof URLSearchParams) return new TextEncoder().encode(body.toString());
-  if (typeof Blob !== "undefined" && body instanceof Blob) return new Uint8Array(await body.arrayBuffer());
+async function defaultDnsLookup(host: string): Promise<string[]> {
+  try {
+    const modName = "node:dns/promises";
+    const dns = (await import(modName)) as {
+      lookup: (hostname: string, opts: { all: true }) => Promise<Array<{ address: string }>>;
+    };
+    const records = await dns.lookup(host, { all: true });
+    return records.map((r) => r.address);
+  } catch (err) {
+    throw new ShroudKeyBlockedError("DNS_RESOLUTION_FAILED", `DNS resolution failed for '${host}': ${(err as Error).message}`, {
+      host,
+    });
+  }
+}
+
+function isIpLiteral(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, "");
+  return /^[0-9.]+$/.test(h) || h.includes(":");
+}
+
+async function readBodyWithType(
+  body: RequestInit["body"]
+): Promise<{ bytes: Uint8Array | null; impliedContentType?: string }> {
+  if (body == null) return { bytes: null };
+  if (typeof body === "string") return { bytes: new TextEncoder().encode(body), impliedContentType: "text/plain;charset=UTF-8" };
+  if (body instanceof Uint8Array) return { bytes: body };
+  if (body instanceof ArrayBuffer) return { bytes: new Uint8Array(body) };
+  if (ArrayBuffer.isView(body)) return { bytes: new Uint8Array(body.buffer, body.byteOffset, body.byteLength) };
+  if (body instanceof URLSearchParams) {
+    return {
+      bytes: new TextEncoder().encode(body.toString()),
+      impliedContentType: "application/x-www-form-urlencoded;charset=UTF-8",
+    };
+  }
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    const serialized = new Response(body);
+    return {
+      bytes: new Uint8Array(await serialized.arrayBuffer()),
+      impliedContentType: serialized.headers.get("content-type") ?? undefined,
+    };
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    return {
+      bytes: new Uint8Array(await body.arrayBuffer()),
+      impliedContentType: body.type || undefined,
+    };
+  }
   throw new ShroudKeyBlockedError(
     "UNSCANNABLE_STREAM_BODY",
     "Streaming/non-bufferable RequestInit.body cannot be deterministically scanned for exfiltration (fail-closed)."
   );
 }
 
-/**
- * Returns a drop-in standard `fetch` function enforcing ShroudKey egress,
- * SSRF, anti-exfiltration, scoped ghost-token hydration, and response scrubbing.
- */
+function isUtf8TextualContentType(contentType: string): boolean {
+  const ct = contentType.trim().toLowerCase();
+  if (!ct) return false; // P0-SK3: missing Content-Type is treated as binary to prevent silent byte corruption!
+  const isTextKind =
+    ct.includes("json") ||
+    ct.startsWith("text/") ||
+    ct.includes("xml") ||
+    ct.includes("javascript") ||
+    ct.includes("x-www-form-urlencoded");
+  if (!isTextKind) return false;
+  const charsetMatch = ct.match(/charset\s*=\s*["']?([^;\s"']+)/i);
+  if (!charsetMatch) return true;
+  const cs = charsetMatch[1]!.toLowerCase();
+  return cs === "utf-8" || cs === "utf8" || cs === "us-ascii" || cs === "ascii";
+}
+
 export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch {
   const baseFetch = opts.baseFetch ?? globalThis.fetch;
   const maxRedirects = Number.isInteger(opts.maxRedirects) && (opts.maxRedirects ?? 0) >= 0 ? opts.maxRedirects! : 5;
   const requireHttpsForSecrets = opts.requireHttpsForSecrets !== false;
   const allowLoopback = opts.allowLoopback === true;
+  const shouldResolveDns = opts.resolveHost !== undefined || (opts.resolveDns ?? opts.baseFetch === undefined);
+  const resolver = opts.resolveHost ?? defaultDnsLookup;
+
+  const checkAllowlist = (host: string, urlStr: string, method: string): void => {
+    // P0-SK1: requireAllowlist=true ALWAYS enforces allowlist even when allowHosts is undefined/empty!
+    if (opts.requireAllowlist || (opts.allowHosts?.length ?? 0) > 0) {
+      const list = opts.allowHosts ?? [];
+      const hostOk = list.some((p) => hostMatchesPattern(host, p));
+      if (!hostOk) {
+        const reason = `Host '${host}' is not in ShroudKey allowHosts allowlist.`;
+        opts.onAuditEvent?.({ decision: "BLOCK", url: urlStr, method, reason });
+        throw new ShroudKeyBlockedError("EGRESS_HOST_DENIED", reason, { host });
+      }
+    }
+  };
+
+  const checkDnsSsrf = async (host: string, urlStr: string, method: string): Promise<void> => {
+    if (!shouldResolveDns || isIpLiteral(host)) return;
+    const isLoopbackName = host === "localhost";
+    if (isLoopbackName && allowLoopback) return;
+    const addrs = await resolver(host);
+    if (!addrs || addrs.length === 0) {
+      const reason = `DNS lookup for '${host}' returned no addresses (fail-closed).`;
+      opts.onAuditEvent?.({ decision: "BLOCK", url: urlStr, method, reason });
+      throw new ShroudKeyBlockedError("SSRF_DNS_EMPTY", reason, { host });
+    }
+    for (const addr of addrs) {
+      const isLoopbackAddr = addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+      if (allowLoopback && isLoopbackAddr) continue;
+      const ipRes = isPrivateOrReservedIp(addr);
+      if (ipRes.blocked) {
+        const reason = `DNS SSRF blocked: '${host}' resolved to private/reserved IP '${addr}' (${ipRes.range}).`;
+        opts.onAuditEvent?.({ decision: "BLOCK", url: urlStr, method, reason });
+        throw new ShroudKeyBlockedError("SSRF_DNS_PRIVATE_IP", reason, { host, addr, range: ipRes.range });
+      }
+    }
+  };
 
   const wrapped = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const reqUrlStr =
@@ -91,15 +180,30 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
       new Headers(init.headers).forEach((v, k) => rawHeaders.set(k, v));
     }
 
-    const bodyBytes = init?.body !== undefined
-      ? await readBodyBytes(init.body)
-      : input instanceof Request && input.body !== null
-        ? new Uint8Array(await input.clone().arrayBuffer())
-        : null;
+    // P1-SK7: Preserve Request properties (signal, credentials, keepalive, mode, cache) when input is a Request
+    const reqBaseInit: RequestInit =
+      input instanceof Request
+        ? {
+            signal: input.signal,
+            credentials: input.credentials,
+            keepalive: input.keepalive,
+            mode: input.mode,
+            cache: input.cache,
+          }
+        : {};
+
+    let bodyBytes: Uint8Array | null = null;
+    let impliedContentType: string | undefined;
+    if (init?.body !== undefined) {
+      const parsedBody = await readBodyWithType(init.body);
+      bodyBytes = parsedBody.bytes;
+      impliedContentType = parsedBody.impliedContentType;
+    } else if (input instanceof Request && input.body !== null) {
+      bodyBytes = new Uint8Array(await input.clone().arrayBuffer());
+    }
 
     const ghostRecords = opts.broker.listPublicRecords();
 
-    // Determine whether this request contains any ghost token so HTTPS enforcement applies fail-closed
     let hasGhostToken = ghostRecords.some((g) => reqUrlStr.includes(g.ghostToken));
     if (!hasGhostToken) {
       rawHeaders.forEach((v) => {
@@ -125,16 +229,9 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
     const host = urlCheck.host;
     const path = urlCheck.url.pathname;
 
-    if (opts.allowHosts && (opts.allowHosts.length > 0 || opts.requireAllowlist)) {
-      const hostOk = opts.allowHosts.some((p) => hostMatchesPattern(host, p));
-      if (!hostOk) {
-        const reason = `Host '${host}' is not in ShroudKey allowHosts allowlist.`;
-        opts.onAuditEvent?.({ decision: "BLOCK", url: reqUrlStr, method, reason });
-        throw new ShroudKeyBlockedError("EGRESS_HOST_DENIED", reason, { host });
-      }
-    }
+    checkAllowlist(host, reqUrlStr, method);
+    await checkDnsSsrf(host, reqUrlStr, method);
 
-    // Never allow ghost tokens or raw secrets in URL path/query
     const urlLeaks = scanPayloadForLeaks(urlCheck.url.pathname + urlCheck.url.search, ghostRecords, "url");
     if (urlLeaks.length > 0) {
       const reason = `Secret exfiltration blocked in URL (${urlLeaks[0]!.secretName}, encoding=${urlLeaks[0]!.encoding}).`;
@@ -142,7 +239,6 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
       throw new ShroudKeyBlockedError("URL_EXFIL_BLOCKED", reason, { findings: urlLeaks });
     }
 
-    // Hydrate authorized headers & detect unauthorized header leaks
     const outboundHeaders = new Headers();
     const hydratedSecrets = new Set<string>();
     for (const [k, v] of rawHeaders.entries()) {
@@ -163,7 +259,12 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
       outboundHeaders.set(k, res.hydrated);
     }
 
-    // Scan & optionally hydrate body
+    // P1-SK6: Preserve implied Content-Type (FormData/URLSearchParams/Blob) & strip stale Content-Length
+    if (impliedContentType && !outboundHeaders.has("content-type")) {
+      outboundHeaders.set("content-type", impliedContentType);
+    }
+    outboundHeaders.delete("content-length");
+
     let outboundBody: BodyInit | undefined;
     if (bodyBytes !== null) {
       const bodyHyd = opts.broker.hydrateString(bodyText, host, method, path, undefined, { forBody: true });
@@ -183,7 +284,6 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
       outboundBody = bodyHyd.hydratedSecrets.length > 0 ? bodyHyd.hydrated : new Uint8Array(bodyBytes);
     }
 
-    // Execute with manual redirect validation so credentials NEVER cross origins or downgrade schemes!
     let currentUrl = urlCheck.url;
     let currentMethod = method;
     let currentHeaders = outboundHeaders;
@@ -192,6 +292,7 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
       response = await baseFetch(currentUrl.toString(), {
+        ...reqBaseInit,
         ...init,
         method: currentMethod,
         headers: currentHeaders,
@@ -203,6 +304,7 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
       const loc = response.headers.get("location");
       if (!loc) break;
       if (hop === maxRedirects) {
+        opts.onAuditEvent?.({ decision: "BLOCK", url: currentUrl.toString(), method: currentMethod, reason: `Exceeded max redirect hops (${maxRedirects}).` });
         throw new ShroudKeyBlockedError("REDIRECT_LIMIT_EXCEEDED", `Exceeded max redirect hops (${maxRedirects}).`);
       }
       const hopCheck = validateRedirectHop(currentUrl, loc, hydratedSecrets.size > 0, {
@@ -213,12 +315,10 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
         opts.onAuditEvent?.({ decision: "BLOCK", url: currentUrl.toString(), method: currentMethod, reason: hopCheck.reason });
         throw new ShroudKeyBlockedError("REDIRECT_VIOLATION", hopCheck.reason ?? "Unsafe redirect blocked.");
       }
-      if (opts.allowHosts && (opts.allowHosts.length > 0 || opts.requireAllowlist)) {
-        const nextHost = hopCheck.nextUrl.hostname.toLowerCase();
-        if (!opts.allowHosts.some((p) => hostMatchesPattern(nextHost, p))) {
-          throw new ShroudKeyBlockedError("EGRESS_HOST_DENIED", `Redirect target host '${nextHost}' is not in allowHosts.`);
-        }
-      }
+      const nextHost = hopCheck.nextUrl.hostname.toLowerCase();
+      checkAllowlist(nextHost, hopCheck.nextUrl.toString(), currentMethod);
+      await checkDnsSsrf(nextHost, hopCheck.nextUrl.toString(), currentMethod);
+
       if (hopCheck.stripCredentials) {
         currentHeaders = new Headers(currentHeaders);
         currentHeaders.delete("authorization");
@@ -241,20 +341,14 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
       scrubbedHeaders.set(k, s.scrubbed);
     });
 
-    const contentType = (finalRes.headers.get("content-type") ?? "").toLowerCase();
-    const isTextual =
-      !contentType ||
-      contentType.includes("json") ||
-      contentType.includes("text/") ||
-      contentType.includes("xml") ||
-      contentType.includes("javascript") ||
-      contentType.includes("x-www-form-urlencoded");
+    const rawBuf = new Uint8Array(await finalRes.arrayBuffer());
+    const contentType = finalRes.headers.get("content-type") ?? "";
 
-    if (isTextual) {
-      const rawText = await finalRes.text();
+    // P0-SK3: Never silently corrupt binary or non-UTF-8 bytes; only rewrite UTF-8 text when scrubbing actually occurred!
+    if (isUtf8TextualContentType(contentType)) {
+      const rawText = new TextDecoder("utf-8", { fatal: false }).decode(rawBuf);
       const scrubbed = opts.broker.scrubResponseString(rawText);
       for (const name of scrubbed.scrubbedSecrets) scrubbedSecrets.add(name);
-      scrubbedHeaders.delete("content-length");
       opts.onAuditEvent?.({
         decision: "ALLOW",
         url: currentUrl.toString(),
@@ -262,15 +356,22 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
         hydratedSecrets: Array.from(hydratedSecrets),
         scrubbedSecrets: Array.from(scrubbedSecrets),
       });
-      return new Response(scrubbed.scrubbed, {
+      if (scrubbed.scrubbedSecrets.length > 0) {
+        scrubbedHeaders.delete("content-length");
+        return new Response(scrubbed.scrubbed, {
+          status: finalRes.status,
+          statusText: finalRes.statusText,
+          headers: scrubbedHeaders,
+        });
+      }
+      return new Response(rawBuf, {
         status: finalRes.status,
         statusText: finalRes.statusText,
         headers: scrubbedHeaders,
       });
     }
 
-    // Even on binary / application/octet-stream responses, fail-closed if a hydrated real secret was echoed in raw bytes!
-    const rawBuf = new Uint8Array(await finalRes.arrayBuffer());
+    // Binary or non-UTF-8 response: fail-closed if any hydrated real secret appears in raw bytes, else return verbatim!
     if (hydratedSecrets.size > 0 && rawBuf.byteLength > 0) {
       const latin1 = new TextDecoder("latin1").decode(rawBuf);
       const binCheck = opts.broker.scrubResponseString(latin1);
@@ -279,11 +380,11 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
           decision: "BLOCK",
           url: currentUrl.toString(),
           method: currentMethod,
-          reason: `Binary upstream response reflected secret(s): ${binCheck.scrubbedSecrets.join(", ")}`,
+          reason: `Binary/non-UTF-8 response reflected secret(s): ${binCheck.scrubbedSecrets.join(", ")}`,
         });
         throw new ShroudKeyBlockedError(
           "BINARY_SECRET_REFLECTION_BLOCKED",
-          `Blocked non-textual upstream response reflecting secret(s): ${binCheck.scrubbedSecrets.join(", ")}.`
+          `Blocked non-UTF-8 upstream response reflecting secret(s): ${binCheck.scrubbedSecrets.join(", ")}.`
         );
       }
     }

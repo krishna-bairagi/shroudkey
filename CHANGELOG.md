@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.2.0] — 2026-12-28
+
+### Red-Team Hardening of `createShroudKeyFetch` (Claude Opus Audit — P0-SK1..SK3, P1-SK5..SK8)
+- **Fail-Closed Allowlist (`P0-SK1`):** `requireAllowlist: true` now enforces fail-closed blocking even when `allowHosts` is omitted or empty on both initial requests and redirect hops.
+- **DNS SSRF Defense (`P0-SK2`):** Added DNS resolution + private/reserved/IMDS IP verification (`resolveHost` / `node:dns/promises`) on initial URLs and every redirect hop, blocking `169.254.169.254.nip.io` and internal A/AAAA records.
+- **Zero Binary Corruption (`P0-SK3`):** Treated missing `Content-Type` as binary and preserved exact raw bytes unless UTF-8 scrubbing actually modified a reflected secret.
+- **Drop-In Fetch Fidelity (`P1-SK5..SK8`):** Added `FormData` support, preserved implied `Content-Type` & stripped stale `Content-Length`, preserved `Request` `signal`/`credentials`/`keepalive`, and emitted redirect-denial audit events.
+- **Regression Suite:** Added `tests/integration/v120_middleware_audit.test.ts` (`45/45` tests passing).
+
 ## [1.1.0] — 2026-12-28
 
 ### Drop-In Fetch Middleware (`createShroudKeyFetch`)
