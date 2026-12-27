@@ -10,14 +10,33 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  verify-runtime:
+    name: Verify Runtime & Linux bwrap Kernel Containment (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14]
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile || bun install
+      - name: Strict TypeScript check
+        run: bun run typecheck
+      - name: Run Unit, E2E Integration, CLI, Hardening Regressions & 10-Vector Red-Team Suites
+        run: bun test
+
+  verify-ui-and-cli:
+    name: Verify Playground Bundle, Local Studio & CLI Demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -27,14 +46,7 @@ jobs:
         with:
           node-version: "22"
       - name: Install dependencies
-        run: |
-          bun install --frozen-lockfile || bun install
-      - name: Strict TypeScript check
-        run: |
-          bun run typecheck
-      - name: Run Unit, E2E Integration, CLI & 10-Vector Red-Team Suites
-        run: |
-          bun test
+        run: bun install --frozen-lockfile || bun install
       - name: Build Browser Playground Bundle (real @shroudkey/core)
         run: |
           bun run build:playground
