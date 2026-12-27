@@ -7,3 +7,4 @@ export * from "./mcp-guard.ts";
 export * from "./policy.ts";
 export * from "./ledger.ts";
 export * from "./replay.ts";
+export * from "./capability-lattice.ts";

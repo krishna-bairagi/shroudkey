@@ -14,6 +14,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import {
+  DualLatticeController,
   GhostBroker,
   McpGuard,
   type McpToolDefinition,
@@ -34,6 +35,7 @@ export interface McpProxyOptions {
   guard: McpGuard;
   store: FlightStore;
   approvals: ApprovalQueue;
+  latticeController?: DualLatticeController;
   clientIn?: Readable;
   clientOut?: Writable;
 }
@@ -51,6 +53,7 @@ export class McpStdioProxy {
   private readonly opts: McpProxyOptions;
   private child: ChildProcessWithoutNullStreams | null = null;
   private readonly pendingMethods = new Map<string, string>();
+  private readonly pendingTools = new Map<string, string>();
 
   constructor(opts: McpProxyOptions) {
     this.opts = opts;
@@ -207,7 +210,35 @@ export class McpStdioProxy {
 
     if (msg.method === "tools/call") {
       const toolName = String(msg.params?.["name"] ?? "");
-      const toolArgs = msg.params?.["arguments"] ?? {};
+      const toolArgs = (msg.params?.["arguments"] ?? {}) as Record<string, unknown>;
+      if (msg.id !== undefined && msg.id !== null) {
+        this.pendingTools.set(String(msg.id), toolName);
+      }
+
+      if (this.opts.latticeController) {
+        const latticeRes = await this.opts.latticeController.evaluateToolCall(toolName, toolArgs);
+        if (!latticeRes.allowed) {
+          await this.opts.store.appendEvent({
+            sessionId: this.opts.sessionId,
+            kind: "mcp_tool_blocked",
+            severity: "critical",
+            actor: `mcp:${this.opts.serverName}`,
+            action: "deny",
+            ruleId: `lattice.${latticeRes.reasons[0] ?? "denied"}`,
+            summary: latticeRes.message,
+            metadata: { toolName, reasons: latticeRes.reasons, confidentiality: latticeRes.sessionConfidentiality, integrity: latticeRes.sessionIntegrity },
+          });
+          clientOut.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id ?? null,
+              error: { code: -32003, message: `[ShroudKey Lattice] ${latticeRes.message}` },
+            }) + "\n"
+          );
+          return;
+        }
+      }
+
       const evalRes = this.opts.guard.evaluateToolCall(
         this.opts.serverName,
         toolName,
@@ -308,8 +339,13 @@ export class McpStdioProxy {
     }
 
     const reqMethod = msg.id !== undefined && msg.id !== null ? this.pendingMethods.get(String(msg.id)) : undefined;
+    const reqTool = msg.id !== undefined && msg.id !== null ? this.pendingTools.get(String(msg.id)) : undefined;
     if (msg.id !== undefined && msg.id !== null) {
       this.pendingMethods.delete(String(msg.id));
+      this.pendingTools.delete(String(msg.id));
+    }
+    if (reqMethod === "tools/call" && reqTool && this.opts.latticeController && !msg.error) {
+      this.opts.latticeController.recordToolIngress(reqTool);
     }
 
     // Intercept `tools/list` responses for SHA-256 rug-pull pinning!
