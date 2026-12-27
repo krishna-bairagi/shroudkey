@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   McpGuard,
+  auditMcpConfig,
   classifyMcpToolMutation,
   buildOtlpTracePayload,
   createDefaultConfig,
@@ -41,7 +42,7 @@ import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.
 import { runShroudDoctor } from "./doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 
 function shroudDir(cwd: string): string {
   // Store vault, master key, SQLite flight DB & shadow git OUTSIDE the workspace!
@@ -766,6 +767,24 @@ export async function main(argv: string[] = process.argv.slice(2), cwd: string =
       }
       console.error("Usage: shroudkey mcp <wrap|diff> ...");
       return 2;
+    }
+    case "audit-mcp": {
+      const file = argv[1];
+      if (!file || file.startsWith("--")) {
+        console.error("Usage: shroudkey audit-mcp <mcp-config.json> [--json]");
+        return 2;
+      }
+      const raw = JSON.parse(readFileSync(resolve(cwd, file), "utf8")) as Record<string, unknown>;
+      const report = auditMcpConfig(raw as Parameters<typeof auditMcpConfig>[0]);
+      if (argv.includes("--json")) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`ShroudKey MCP Config Audit: ${report.passed ? "PASSED" : "BLOCKED"} (${report.serversScanned} servers, ${report.blockCount} blocks, ${report.warnCount} warns)`);
+        for (const f of report.findings) {
+          console.log(`  [${f.severity.toUpperCase()}] ${f.code} (${f.serverName}): ${f.detail}`);
+        }
+      }
+      return report.passed ? 0 : 2;
     }
     case "scan": {
       const target = argv[1] ? resolve(cwd, argv[1]) : cwd;

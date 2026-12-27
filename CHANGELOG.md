@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0] - 2026-12-28
+
+### Added
+- **Deterministic MCP Config Auditor (`auditMcpConfig` + `shroudkey audit-mcp`)**: catches hardcoded raw secrets in `mcpServers.*.env`, unpinned floating `npx`/`uvx`/`bunx` packages, shell wrappers (`sh -c`/`bash -c`), and cleartext HTTP / private-IMDS remote MCP URLs at 100% recall / 0% FPR.
+- **Interactive `v0.6.0` Structural-Semantic MCP Pinning Playground**: live cosmetic vs rug-pull preset toggles verified in real Headless Chrome CI.
+- **Reproducible SLSA Build Provenance (`release.yml`)** & hardened `--no-env-file` GitHub Composite Action (`action.yml`).
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

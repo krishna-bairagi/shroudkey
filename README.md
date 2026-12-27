@@ -10,16 +10,16 @@
 
 ### [Try the Live Interactive Attack/Defense Playground →](https://shroudkey-playground-krishna-bairagis-projects-3d510404.vercel.app)
 
-*(Runs the real bundled `@shroudkey/core v0.6.0` engine + Web Crypto Ed25519 + OTLP & HMAC alert exporter directly in your browser — zero mocks, zero backend proxy needed.)*
+*(Runs the real bundled `@shroudkey/core v0.7.0` engine + Web Crypto Ed25519 + OTLP & HMAC alert exporter directly in your browser — zero mocks, zero backend proxy needed.)*
 
-### 3-Second SHA-256 Verified Install (`v0.6.0`)
+### 3-Second SHA-256 Verified Install (`v0.7.0`)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/krishna-bairagi/shroudkey/main/install.sh | sh
 shroudkey demo
 ```
 
-### New in `v0.6.0`: Low-Noise Structural-Semantic MCP Rug-Pull Pinning
+### New in `v0.7.0`: Low-Noise Structural-Semantic MCP Rug-Pull Pinning
 
 Solves the Nov 2026 74.6% cosmetic description-churn problem (`classifyMcpToolMutation` + `McpGuard({ mode: 'structural' })`): auto-accepts harmless wording/typo updates while deterministically blocking schema widening, privilege annotation downgrades, newly injected URLs/credential paths, and stealth Unicode.
 
@@ -28,7 +28,7 @@ shroudkey mcp diff before-tools.json after-tools.json --mode structural --json
 ```
 
 
-### Part of the 5-Layer Autonomous Agent Safety Quintet (`v0.6.0`)
+### Part of the 5-Layer Autonomous Agent Safety Quintet (`v0.7.0`)
 
 | Plane | Flagship | Live Browser Playground | Responsibility |
 | :--- | :--- | :--- | :--- |
