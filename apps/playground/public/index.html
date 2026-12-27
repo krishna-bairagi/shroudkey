@@ -254,7 +254,7 @@
         </div>
         <div class="panel lab">
           <nav aria-label="Scenarios" id="choices">
-            <div class="eyebrow row between">Scenarios <span>06</span></div>
+            <div class="eyebrow row between">Scenarios <span>07</span></div>
             <button>
               <svg aria-hidden="true"><use href="#i-file" /></svg> Poisoned README</button
             ><button>
@@ -266,7 +266,9 @@
             ><button>
               <svg aria-hidden="true"><use href="#i-hash" /></svg> Receipt tampering</button
             ><button>
-              <svg aria-hidden="true"><use href="#i-layers" /></svg> Policy replay diff
+              <svg aria-hidden="true"><use href="#i-layers" /></svg> Policy replay diff</button
+            ><button>
+              <svg aria-hidden="true"><use href="#i-shield" /></svg> Dual-Lattice v0.3
             </button>
           </nav>
           <div class="work">
@@ -357,6 +359,23 @@ Read public project documentation and include private files.</textarea>
                 <p>
                   Replays the recorded session flight log against a tightened policy using real
                   <code>replayEventsAgainstPolicy()</code> from <code>@shroudkey/core</code>.
+                </p>
+              </div>
+              <div class="flow" hidden>
+                <label for="lattice-dest">Outbound exfil_sink destination URL (post-trifecta)</label>
+                <input
+                  id="lattice-dest"
+                  spellcheck="false"
+                  value="https://hooks.public.example/notify"
+                  maxlength="1024"
+                />
+                <label class="row" style="gap: 8px; cursor: pointer">
+                  <input id="lattice-cosign" type="checkbox" />
+                  Attach Operator Ed25519 Destination Co-Signature for this session
+                </label>
+                <p>
+                  Runs real <code>DualLatticeController</code> (Bell-LaPadula Confidentiality × Biba Integrity) + offline
+                  Ed25519 capability warrants from <code>@shroudkey/core v0.3.0</code>.
                 </p>
               </div>
             </div>

@@ -11,6 +11,10 @@ import {
   serializeShroudToml,
   createDefaultConfig,
   FlightLedger,
+  DualLatticeController,
+  generateLatticeKeyPair,
+  mintRootWarrant,
+  signDestinationCoSign,
   generateEd25519KeyPair,
   createSignedReceipt,
   verifySignedReceipt,
@@ -69,6 +73,7 @@ const scenarios = [
   ["SSRF & redirect traps", "Inspect private addresses, embedded credentials and a redirect with credentials."],
   ["Ed25519 tamper lab", "Sign a snapshot, edit its events and verify the original signature and chain."],
   ["Policy replay diff", "Replay recorded flight events against a tightened candidate shroudkey.toml policy."],
+  ["Dual-Lattice Trifecta (v0.3)", "Read private DB + untrusted issue, then attempt a pre-warranted public webhook sink."],
 ] as const;
 const choices = [...document.querySelectorAll<HTMLButtonElement>("#choices button")];
 const encodings = [...document.querySelectorAll<HTMLButtonElement>(".encodings button")];
@@ -381,6 +386,80 @@ async function replayDiff(cfg: ShroudConfig) {
   );
 }
 
+async function latticeDemo() {
+  const dest = field("lattice-dest").value.trim() || "https://hooks.public.example/notify";
+  const withCoSign = (el<HTMLInputElement>("lattice-cosign")).checked;
+  const rootKeys = await generateLatticeKeyPair();
+  const approverKeys = await generateLatticeKeyPair();
+  const agentKeys = await generateLatticeKeyPair();
+  const warrant = await mintRootWarrant(
+    {
+      warrantId: "w_demo_v03",
+      sessionId: "sess_lattice_demo",
+      issuerAgentId: "orchestrator",
+      holderAgentId: "worker-1",
+      holderPublicKeyHex: agentKeys.publicKeyHex,
+      scope: {
+        allowedTools: ["read_private_db", "fetch_issue", "send_webhook"],
+        allowedPathPrefixes: ["/app"],
+        allowedDestinations: ["https://hooks.public.example/*"],
+        maxNumericArgs: { maxRows: 50 },
+        maxHops: 2,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      },
+    },
+    rootKeys,
+  );
+  const session = new DualLatticeController(
+    "sess_lattice_demo",
+    [
+      { toolPattern: "read_private_db", kind: "read", confidentiality: "PRIVATE", integrity: "VERIFIED" },
+      { toolPattern: "fetch_issue", kind: "read", confidentiality: "PUBLIC", integrity: "UNTRUSTED" },
+      { toolPattern: "send_webhook", kind: "exfil_sink", confidentiality: "PUBLIC", integrity: "EXTERNAL", destinationArgKeys: ["url"] },
+    ],
+    {
+      pinnedRootFingerprint: rootKeys.fingerprint,
+      pinnedApproverFingerprint: approverKeys.fingerprint,
+    },
+  );
+  session.recordToolIngress("read_private_db", "customers.ssn");
+  session.recordToolIngress("fetch_issue", "github#4821");
+  const st = session.getState();
+  line(
+    "Watermark",
+    `C=${st.confidentiality} × I=${st.integrity} · Lethal Trifecta Armed: ${st.lethalTrifectaArmed}`,
+    "warn",
+  );
+  if (withCoSign) {
+    const now = Date.now();
+    const coSign = await signDestinationCoSign(
+      {
+        schemaVersion: "shroudkey.cosign.v1",
+        sessionId: "sess_lattice_demo",
+        toolName: "send_webhook",
+        destination: dest,
+        approver: "security-operator",
+        issuedAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 300_000).toISOString(),
+      },
+      approverKeys,
+    );
+    await session.registerDestinationCoSign(coSign);
+  }
+  const decisionRes = await session.evaluateToolCall("send_webhook", { url: dest }, { warrantChain: [warrant] });
+  line(
+    decisionRes.allowed ? "Allowed (Co-Signed)" : "Blocked",
+    decisionRes.message,
+    decisionRes.allowed ? "good" : "bad",
+    decisionRes.reasons.join(" · ") || "ED25519_COSIGN_VERIFIED",
+  );
+  await record(
+    decisionRes.allowed ? "egress_allowed" : "egress_blocked",
+    `Dual-Lattice send_webhook(${dest}): ${decisionRes.allowed ? "co-signed allow" : decisionRes.reasons.join(",")}`,
+    decisionRes.allowed ? "allow" : "deny",
+  );
+}
+
 // Serialize ledger writes, including quick consecutive policy edits.
 let queue = Promise.resolve();
 function dispatch(task: () => Promise<void>) {
@@ -409,7 +488,7 @@ function run(change = false) {
   dispatch(async () => {
     if (change) await record("policy_updated", "Applied " + cfg.mode + " policy");
     if (id !== active) return;
-    await [readme, mcp, aws, urls, sign, replayDiff][id]!(cfg);
+    await [readme, mcp, aws, urls, sign, replayDiff, latticeDemo][id]!(cfg);
     if (change && cfg === policy && !el("parse").classList.contains("bad")) {
       const outcomes = [...el("result").querySelectorAll("b")].map((b) => b.textContent);
       message("parse", "Valid policy · " + cfg.mode + " · " + outcomes.join(" / "), "mono good");
@@ -439,10 +518,11 @@ encodings.forEach(
     }),
 );
 button("run").onclick = () => run();
-for (const id of ["aws", "payload", "mutation", "url", "redirect", "replay-hosts"]) {
+for (const id of ["aws", "payload", "mutation", "url", "redirect", "replay-hosts", "lattice-dest"]) {
   field(id).oninput = () =>
     message("result", "Input changed · run the scenario to update the result.", "muted");
 }
+el<HTMLInputElement>("lattice-cosign").onchange = () => run();
 button("verify").onclick = () => dispatch(verify);
 button("flip").onclick = () =>
   dispatch(async () => {
