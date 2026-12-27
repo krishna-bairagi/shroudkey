@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.0] — 2026-12-28
+
+### General Availability (`v1.0.0` GA — 5-Plane Autonomous Agent Safety Quintet)
+- **Stable SemVer v1.0.0 Public API:** Locked `@shroudkey/core` public API contract (`tests/integration/v100_ga_contract.test.ts`, `43/43` tests passing) and unified `shroudkey --version` (`1.0.0`).
+- **Complete Feature Set:** Zero-Docker ghost-token secret broker, 3-tier egress proxy & Tier-2 targeted TLS interception, AWS SigV4 re-signer, Dual-Lattice Lethal-Trifecta & attenuated Ed25519 capability warrants, structural-semantic MCP rug-pull firewall, hardened MCP config auditor with OASIS SARIF 2.1.0, OTLP exporter, SLSA Build Provenance releases, and live Vercel playground.
+
 ## [0.9.0] — 2026-12-28
 
 ### Unified OASIS SARIF 2.1.0 & GitHub PR Code Scanning
