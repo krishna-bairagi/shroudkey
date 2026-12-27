@@ -33,11 +33,15 @@ try {
   await latticeBtn.click();
   await page.getByText(/Lethal Trifecta|DUAL_LATTICE/i).first().waitFor({ state: "visible" });
 
-  // Exercise MCP rug pull scenario
+  // Exercise MCP rug pull scenario + v0.6 Structural-Semantic pinning
   const mcpBtn = page.locator("#choices button", { hasText: /MCP rug pull/i });
   await mcpBtn.click();
   await page.locator("#run").click();
-  await page.getByText(/SHA-256|rug pull|pin/i).first().waitFor({ state: "visible" });
+  await page.getByText(/HIGH_RISK_RUGPULL|Quarantined/i).first().waitFor({ state: "visible" });
+  await page.locator("#mcp-preset-cosmetic").click();
+  await page.getByText(/BENIGN_COSMETIC/i).first().waitFor({ state: "visible" });
+  await page.locator("#mcp-preset-rugpull").click();
+  await page.getByText(/Quarantined/i).first().waitFor({ state: "visible" });
 
   // Exercise Receipt tampering lab (real Web Crypto Ed25519 in browser)
   const edBtn = page.locator("#choices button", { hasText: /Receipt tampering/i });
