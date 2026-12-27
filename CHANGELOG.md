@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0] — 2026-12-28
+
+### Security Hardening (Claude Opus Red-Team Audit — P0-1 through P0-7 + P1s)
+- **MCP Rug-Pull Guard (`mcp-guard.ts`):** Added fail-closed mid-session `sealedServers` quarantine, full-field (`title` + `description`) set-diffed `/g` pattern matching, stealth Unicode `\p{Cf}` detection, cumulative ratchet anchored to `initialSnapshots`, and strict `SAFE_TOOL_NAME_RE` blocking `evil::github:exfil` server-name spoofing.
+- **MCP Config Auditor (`mcp-config-audit.ts`):** Expanded schema coverage (`mcpServers`, `servers`, `context_servers`, `mcp.servers`) with fail-closed `MCP_CFG_UNRECOGNIZED_SCHEMA`, strict full-string ghost-token validation, `.exe`/`.cmd`/`.bat` + `env`/`sudo` unwrapping, `npm exec`/`pnpm dlx`/`yarn dlx`/`bun x`/`uv tool run`/`node -e`/`python -c` & tarball URL blocking, secret scanning across `args`/`headers`/`url`, and `ws://` + IPv6/IPv4-mapped SSRF rejection.
+- **Regression Suite:** Added `tests/regression/v080_audit_hardening.test.ts` (`41/41` tests passing).
+
 ## [0.7.0] - 2026-12-28
 
 ### Added

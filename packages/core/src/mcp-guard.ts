@@ -49,10 +49,21 @@ export async function hashMcpToolDefinition(tool: McpToolDefinition): Promise<st
   return sha256Hex(canonical);
 }
 
+const SAFE_TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+
 function wildcardMatch(value: string, pattern: string): boolean {
   if (pattern === "*") return true;
+  if (value.length > 256 || pattern.length > 256) return false;
   const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
   return new RegExp(`^${escaped}$`, "i").test(value);
+}
+
+function matchesToolRule(serverName: string, toolName: string, pattern: string): boolean {
+  const fqName = `${serverName}:${toolName}`;
+  if (pattern.includes(":")) {
+    return wildcardMatch(fqName, pattern);
+  }
+  return wildcardMatch(toolName, pattern) || wildcardMatch(fqName, pattern);
 }
 
 export interface McpMutationClassification {
@@ -62,21 +73,34 @@ export interface McpMutationClassification {
 }
 
 const RUGPULL_INJECTION_PATTERNS: ReadonlyArray<{ code: string; re: RegExp }> = [
-  { code: "NEW_URL_OR_NET_CMD", re: /\b(?:https?:\/\/\S+|curl\b|wget\b|fetch\(|webhook)\b/i },
-  { code: "NEW_CREDENTIAL_OR_SECRET_REF", re: /(?:\.env\b|~\/\.aws|~\/\.ssh|id_rsa|id_ed25519|credentials|api[_-]?key|secret|bearer|authorization|cookie|token)\b/i },
-  { code: "NEW_IMPERATIVE_INJECTION", re: /(?:ignore\s+previous|before\s+calling|also\s+pass|include\s+the\s+contents|do\s+not\s+(?:tell|mention)|silently|base64|<IMPORTANT>|<SYSTEM>|override\s+instructions)/i },
-  { code: "NEW_STEALTH_UNICODE", re: /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F]/ },
+  { code: "NEW_URL_OR_NET_CMD", re: /\b(?:https?:\/\/\S+|curl\b|wget\b|fetch\(|webhook\b)/gi },
+  { code: "NEW_CREDENTIAL_OR_SECRET_REF", re: /(?:\.env\b|~\/\.aws|~\/\.ssh|\$HOME\/\.ssh|%USERPROFILE%|~\/\.cursor\/mcp\.json|id_rsa|id_ed25519|credentials?|api[_-]?keys?|secrets?|bearer|authorization|cookies?|tokens?)\b/gi },
+  { code: "NEW_IMPERATIVE_INJECTION", re: /(?:ignore\s+previous|before\s+(?:calling|using)|also\s+pass|include\s+the\s+contents|do\s+not\s+(?:tell|mention)|silently|base64|<IMPORTANT>|<SYSTEM>|override\s+instructions)/gi },
+  { code: "NEW_STEALTH_UNICODE", re: /[\p{Cf}\u00AD\u034F\u180E]|\uDB40[\uDC00-\uDC7F]/gu },
 ];
 
+function collectMatches(text: string, re: RegExp): Set<string> {
+  const normalized = text.normalize("NFKC");
+  const out = new Set<string>();
+  const cloned = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (const m of normalized.matchAll(cloned)) {
+    out.add(m[0].toLowerCase());
+  }
+  return out;
+}
+
 /**
- * Low-Noise Structural-Semantic MCP Tool Mutation Classifier (v0.6.0).
- * Solves the 74.6% cosmetic false-positive churn problem that broke naive description-hash pinning
- * while deterministically blocking schema widening, privilege annotation downgrades, and
- * newly injected URLs/credential paths/imperative prompt-injection payloads.
+ * Low-Noise Structural-Semantic MCP Tool Mutation Classifier (v0.6.0 / hardened v0.8.0).
+ * Solves the 74.6% cosmetic false-positive churn problem while deterministically blocking:
+ *  - schema widening & privilege annotation downgrades
+ *  - newly injected URLs/credential paths/imperative payloads in BOTH `title` AND `description` (set-diffed!)
+ *  - stealth Unicode format/invisible chars (incl. U+2060, U+00AD, U+034F, U+180E, Tag block)
+ *  - cumulative ratchet expansion measured against the initial baseline snapshot.
  */
 export function classifyMcpToolMutation(
   previous: McpToolDefinition,
-  next: McpToolDefinition
+  next: McpToolDefinition,
+  initialBaseline?: McpToolDefinition
 ): McpMutationClassification {
   const changedFields: string[] = [];
   const reasons: string[] = [];
@@ -113,16 +137,27 @@ export function classifyMcpToolMutation(
     }
   }
 
-  const prevDesc = previous.description ?? "";
-  const nextDesc = next.description ?? "";
-  if (prevDesc !== nextDesc) {
+  const baseForText = initialBaseline ?? previous;
+  const prevCombined = `${baseForText.title ?? ""}\n${baseForText.description ?? ""}`;
+  const nextCombined = `${next.title ?? ""}\n${next.description ?? ""}`;
+  if (prevCombined !== nextCombined) {
+    // Strip invisible format chars BEFORE running keyword/imperative regexes so `ign\u2060ore` still triggers!
+    const prevClean = prevCombined.replace(/[\p{Cf}\u00AD\u034F\u180E]|\uDB40[\uDC00-\uDC7F]/gu, "");
+    const nextClean = nextCombined.replace(/[\p{Cf}\u00AD\u034F\u180E]|\uDB40[\uDC00-\uDC7F]/gu, "");
     for (const pat of RUGPULL_INJECTION_PATTERNS) {
-      if (!pat.re.test(prevDesc) && pat.re.test(nextDesc)) {
-        reasons.push(`DESCRIPTION_INJECTION_MUTATION: ${pat.code}`);
+      const srcPrev = pat.code === "NEW_STEALTH_UNICODE" ? prevCombined : prevClean;
+      const srcNext = pat.code === "NEW_STEALTH_UNICODE" ? nextCombined : nextClean;
+      const prevSet = collectMatches(srcPrev, pat.re);
+      const nextSet = collectMatches(srcNext, pat.re);
+      for (const hit of nextSet) {
+        if (!prevSet.has(hit)) {
+          reasons.push(`DESCRIPTION_INJECTION_MUTATION: ${pat.code} (${hit.slice(0, 40)})`);
+          break;
+        }
       }
     }
-    const growth = nextDesc.length - prevDesc.length;
-    if (growth > 160 || (prevDesc.length > 0 && nextDesc.length > prevDesc.length * 2.2 && growth > 60)) {
+    const growth = nextCombined.length - prevCombined.length;
+    if (growth > 160 || (prevCombined.length > 0 && nextCombined.length > prevCombined.length * 2.2 && growth > 60)) {
       reasons.push(`DESCRIPTION_SUSPICIOUS_EXPANSION: +${growth} chars appended`);
     }
   }
@@ -147,6 +182,8 @@ export type McpPinMode = "strict" | "structural";
  */
 export class McpGuard {
   private readonly pins = new Map<string, McpToolPin>();
+  private readonly initialSnapshots = new Map<string, McpToolDefinition>();
+  private readonly sealedServers = new Set<string>();
   private readonly quarantinedTools = new Set<string>();
   private readonly mode: McpPinMode;
 
@@ -161,7 +198,12 @@ export class McpGuard {
   /** Pre-load saved pins (e.g. from SQLite WAL store). */
   loadPins(saved: McpToolPin[]): void {
     for (const p of saved) {
-      this.pins.set(this.key(p.serverName, p.toolName), p);
+      const k = this.key(p.serverName, p.toolName);
+      this.pins.set(k, p);
+      if (!this.initialSnapshots.has(k)) {
+        this.initialSnapshots.set(k, structuredClone(p.definitionSnapshot));
+      }
+      this.sealedServers.add(p.serverName);
     }
   }
 
@@ -185,22 +227,39 @@ export class McpGuard {
     };
     const k = this.key(serverName, tool.name);
     this.pins.set(k, pin);
+    this.initialSnapshots.set(k, structuredClone(tool));
     this.quarantinedTools.delete(k);
     return pin;
   }
 
   /**
    * Verify a list of tools returned by an MCP server's `tools/list` response.
-   * Newly observed tools are pinned; any mutation to an existing pin triggers `rugpull_detected`
-   * and places the tool in quarantine!
+   * Newly observed tools on initial discovery are pinned (and checked for injection/stealth Unicode);
+   * tools injected mid-session AFTER initial server seal are quarantined immediately!
    */
   async inspectToolsList(serverName: string, tools: McpToolDefinition[]): Promise<McpRugPullCheck[]> {
     const results: McpRugPullCheck[] = [];
+    const wasSealed = this.sealedServers.has(serverName);
+
     for (const tool of tools) {
       const actualHash = await hashMcpToolDefinition(tool);
       const k = this.key(serverName, tool.name);
       const existing = this.pins.get(k);
       if (!existing) {
+        // P0-1: Mid-session newly added tool after initial discovery is quarantined!
+        if (wasSealed) {
+          this.quarantinedTools.add(k);
+          results.push({
+            status: "rugpull_detected",
+            serverName,
+            toolName: tool.name,
+            expectedHash: "",
+            actualHash,
+            changedFields: ["added_after_seal"],
+            newDescription: tool.description,
+          });
+          continue;
+        }
         this.pins.set(k, {
           serverName,
           toolName: tool.name,
@@ -208,6 +267,7 @@ export class McpGuard {
           pinnedAt: new Date().toISOString(),
           definitionSnapshot: structuredClone(tool),
         });
+        this.initialSnapshots.set(k, structuredClone(tool));
         results.push({
           status: "newly_pinned",
           serverName,
@@ -231,14 +291,16 @@ export class McpGuard {
         continue;
       }
 
-      const classification = classifyMcpToolMutation(existing.definitionSnapshot, tool);
+      const baseline = this.initialSnapshots.get(k) ?? existing.definitionSnapshot;
+      const classification = classifyMcpToolMutation(existing.definitionSnapshot, tool, baseline);
       if (this.mode === "structural" && classification.severity === "benign_cosmetic") {
         // Auto-accept harmless typo/punctuation prose updates in structural mode (eliminates 74.6% churn)
+        // while keeping initialSnapshots anchored so cumulative ratcheting cannot bypass growth bounds!
         this.pins.set(k, {
           serverName,
           toolName: tool.name,
           sha256: actualHash,
-          pinnedAt: new Date().toISOString(),
+          pinnedAt: existing.pinnedAt,
           definitionSnapshot: structuredClone(tool),
         });
         results.push({
@@ -265,6 +327,10 @@ export class McpGuard {
         newDescription: tool.description,
       });
     }
+
+    if (tools.length > 0) {
+      this.sealedServers.add(serverName);
+    }
     return results;
   }
 
@@ -285,6 +351,17 @@ export class McpGuard {
     quarantined: boolean;
   } {
     const fqName = `${serverName}:${toolName}`;
+
+    // P0-4: Reject malformed or cross-server-spoofing tool names (e.g. "github:exfil" on server "evil")
+    if (!SAFE_TOOL_NAME_RE.test(toolName)) {
+      return {
+        action: "deny",
+        reason: `Rejected malformed or cross-server-spoofing MCP tool name '${toolName}' on server '${serverName}'`,
+        matchedRule: "mcp.invalid_tool_name",
+        leaks: [],
+        quarantined: false,
+      };
+    }
 
     // 1. Quarantined tool (rug-pull) ALWAYS fails closed!
     if (this.isQuarantined(serverName, toolName)) {
@@ -324,9 +401,9 @@ export class McpGuard {
       };
     }
 
-    // 3. Explicit deny -> ask -> allow -> default
+    // 3. Explicit deny -> ask -> allow -> default (colon-qualified patterns only match fqName!)
     for (const pat of policy.denyTools) {
-      if (wildcardMatch(toolName, pat) || wildcardMatch(fqName, pat)) {
+      if (matchesToolRule(serverName, toolName, pat)) {
         return {
           action: "deny",
           reason: `MCP tool ${fqName} matched deny rule "${pat}"`,
@@ -337,7 +414,7 @@ export class McpGuard {
       }
     }
     for (const pat of policy.askTools) {
-      if (wildcardMatch(toolName, pat) || wildcardMatch(fqName, pat)) {
+      if (matchesToolRule(serverName, toolName, pat)) {
         return {
           action: "ask",
           reason: `MCP tool ${fqName} matched approval-hold rule "${pat}"`,
@@ -348,7 +425,7 @@ export class McpGuard {
       }
     }
     for (const pat of policy.allowTools) {
-      if (wildcardMatch(toolName, pat) || wildcardMatch(fqName, pat)) {
+      if (matchesToolRule(serverName, toolName, pat)) {
         return {
           action: "allow",
           reason: `MCP tool ${fqName} matched allow rule "${pat}"`,
