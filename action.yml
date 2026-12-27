@@ -25,6 +25,18 @@ inputs:
     description: "Set to 'true' to allow PRs where ShroudKey quarantined an MCP rug-pull (default fails CI for security review)."
     required: false
     default: "false"
+  mcp-before:
+    description: "Optional v0.6.0 baseline MCP tools/list JSON snapshot for structural-semantic rug-pull diffing."
+    required: false
+    default: ""
+  mcp-after:
+    description: "Optional v0.6.0 candidate MCP tools/list JSON snapshot to diff against mcp-before."
+    required: false
+    default: ""
+  mcp-mode:
+    description: "MCP diff mode: 'structural' (v0.6 low-noise default) or 'strict'."
+    required: false
+    default: "structural"
 
 runs:
   using: "composite"
@@ -32,7 +44,7 @@ runs:
     - name: Setup Bun
       uses: oven-sh/setup-bun@v2
       with:
-        bun-version: latest
+        bun-version: "1.5.0"
 
     - name: Verify ShroudKey Cryptographic Flight Receipt
       shell: bash
@@ -42,13 +54,19 @@ runs:
         SHROUDKEY_FINGERPRINT: ${{ inputs.fingerprint }}
         SHROUDKEY_ALLOW_EXFIL: ${{ inputs.allow-blocked-exfil }}
         SHROUDKEY_ALLOW_RUGPULL: ${{ inputs.allow-blocked-rugpull }}
+        SHROUDKEY_MCP_BEFORE: ${{ inputs.mcp-before }}
+        SHROUDKEY_MCP_AFTER: ${{ inputs.mcp-after }}
+        SHROUDKEY_MCP_MODE: ${{ inputs.mcp-mode }}
         SHROUDKEY_ACTION_PATH: ${{ github.action_path }}
+        SHROUDKEY_WORKSPACE: ${{ github.workspace }}
       run: |
         set -euo pipefail
-        (cd "$SHROUDKEY_ACTION_PATH" && (bun install --frozen-lockfile || bun install))
-        ARGS=("ci-check" "$SHROUDKEY_RECEIPT")
+        resolve_path() { [[ "$1" = /* ]] && echo "$1" || echo "$SHROUDKEY_WORKSPACE/$1"; }
+        cd "$SHROUDKEY_ACTION_PATH"
+        bun install --frozen-lockfile || bun install
+        ARGS=("ci-check" "$(resolve_path "$SHROUDKEY_RECEIPT")")
         if [ -n "$SHROUDKEY_PUBKEY" ]; then
-          ARGS+=("--pubkey" "$SHROUDKEY_PUBKEY")
+          ARGS+=("--pubkey" "$(resolve_path "$SHROUDKEY_PUBKEY")")
         fi
         if [ -n "$SHROUDKEY_FINGERPRINT" ]; then
           ARGS+=("--fingerprint" "$SHROUDKEY_FINGERPRINT")
@@ -59,4 +77,10 @@ runs:
         if [ "$SHROUDKEY_ALLOW_RUGPULL" = "true" ]; then
           ARGS+=("--allow-blocked-rugpull")
         fi
-        bun run "$SHROUDKEY_ACTION_PATH/packages/cli/src/index.ts" "${ARGS[@]}"
+        bun run --no-env-file "$SHROUDKEY_ACTION_PATH/packages/cli/src/index.ts" "${ARGS[@]}"
+        if [ -n "$SHROUDKEY_MCP_BEFORE" ] && [ -n "$SHROUDKEY_MCP_AFTER" ]; then
+          bun run --no-env-file "$SHROUDKEY_ACTION_PATH/packages/cli/src/index.ts" mcp diff \
+            "$(resolve_path "$SHROUDKEY_MCP_BEFORE")" \
+            "$(resolve_path "$SHROUDKEY_MCP_AFTER")" \
+            --mode "$SHROUDKEY_MCP_MODE"
+        fi
