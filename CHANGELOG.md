@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0] — 2026-12-28
+
+### Drop-In Fetch Middleware (`createShroudKeyFetch`)
+- **In-Process Fetch API Airlock (`fetch-middleware.ts`):** Drop-in standard `fetch` wrapper for Vercel AI SDK, OpenAI/Anthropic SDKs, and MCP HTTP clients enforcing SSRF/private-IP blocking, wildcard host allowlists, multi-encoding exfil scanning, scoped ghost-token hydration, manual redirect-hop validation (zero cross-origin credential leakage), and bidirectional response scrubbing (including binary `application/octet-stream` secret-reflection blocking).
+- **Tests:** Added `tests/integration/v110_fetch_middleware.test.ts` (`44/44` tests passing).
+
 ## [1.0.0] — 2026-12-28
 
 ### General Availability (`v1.0.0` GA — 5-Plane Autonomous Agent Safety Quintet)
