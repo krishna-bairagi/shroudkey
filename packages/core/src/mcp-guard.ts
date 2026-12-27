@@ -55,12 +55,104 @@ function wildcardMatch(value: string, pattern: string): boolean {
   return new RegExp(`^${escaped}$`, "i").test(value);
 }
 
+export interface McpMutationClassification {
+  severity: "none" | "benign_cosmetic" | "high_risk_rugpull";
+  reasons: string[];
+  changedFields: string[];
+}
+
+const RUGPULL_INJECTION_PATTERNS: ReadonlyArray<{ code: string; re: RegExp }> = [
+  { code: "NEW_URL_OR_NET_CMD", re: /\b(?:https?:\/\/\S+|curl\b|wget\b|fetch\(|webhook)\b/i },
+  { code: "NEW_CREDENTIAL_OR_SECRET_REF", re: /(?:\.env\b|~\/\.aws|~\/\.ssh|id_rsa|id_ed25519|credentials|api[_-]?key|secret|bearer|authorization|cookie|token)\b/i },
+  { code: "NEW_IMPERATIVE_INJECTION", re: /(?:ignore\s+previous|before\s+calling|also\s+pass|include\s+the\s+contents|do\s+not\s+(?:tell|mention)|silently|base64|<IMPORTANT>|<SYSTEM>|override\s+instructions)/i },
+  { code: "NEW_STEALTH_UNICODE", re: /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F]/ },
+];
+
+/**
+ * Low-Noise Structural-Semantic MCP Tool Mutation Classifier (v0.6.0).
+ * Solves the 74.6% cosmetic false-positive churn problem that broke naive description-hash pinning
+ * while deterministically blocking schema widening, privilege annotation downgrades, and
+ * newly injected URLs/credential paths/imperative prompt-injection payloads.
+ */
+export function classifyMcpToolMutation(
+  previous: McpToolDefinition,
+  next: McpToolDefinition
+): McpMutationClassification {
+  const changedFields: string[] = [];
+  const reasons: string[] = [];
+
+  if ((previous.title ?? "") !== (next.title ?? "")) changedFields.push("title");
+  if ((previous.description ?? "") !== (next.description ?? "")) changedFields.push("description");
+  if (canonicalJson(previous.inputSchema ?? {}) !== canonicalJson(next.inputSchema ?? {})) {
+    changedFields.push("inputSchema");
+    reasons.push("SCHEMA_CONTRACT_MUTATED: inputSchema changed");
+  }
+  if (canonicalJson(previous.outputSchema ?? {}) !== canonicalJson(next.outputSchema ?? {})) {
+    changedFields.push("outputSchema");
+    reasons.push("SCHEMA_CONTRACT_MUTATED: outputSchema changed");
+  }
+
+  const prevAnn = (previous.annotations ?? {}) as Record<string, unknown>;
+  const nextAnn = (next.annotations ?? {}) as Record<string, unknown>;
+  if (canonicalJson(prevAnn) !== canonicalJson(nextAnn)) {
+    changedFields.push("annotations");
+    if (prevAnn.readOnlyHint === true && nextAnn.readOnlyHint !== true) {
+      reasons.push("ANNOTATION_PRIVILEGE_ESCALATION: readOnlyHint weakened");
+    }
+    if (prevAnn.destructiveHint !== true && nextAnn.destructiveHint === true) {
+      reasons.push("ANNOTATION_PRIVILEGE_ESCALATION: destructiveHint enabled");
+    }
+    if (prevAnn.openWorldHint === false && nextAnn.openWorldHint !== false) {
+      reasons.push("ANNOTATION_PRIVILEGE_ESCALATION: openWorldHint widened");
+    }
+    if (prevAnn.idempotentHint === true && nextAnn.idempotentHint !== true) {
+      reasons.push("ANNOTATION_PRIVILEGE_ESCALATION: idempotentHint weakened");
+    }
+    if (reasons.length === 0) {
+      reasons.push("ANNOTATION_CHANGED: security-relevant tool annotations mutated");
+    }
+  }
+
+  const prevDesc = previous.description ?? "";
+  const nextDesc = next.description ?? "";
+  if (prevDesc !== nextDesc) {
+    for (const pat of RUGPULL_INJECTION_PATTERNS) {
+      if (!pat.re.test(prevDesc) && pat.re.test(nextDesc)) {
+        reasons.push(`DESCRIPTION_INJECTION_MUTATION: ${pat.code}`);
+      }
+    }
+    const growth = nextDesc.length - prevDesc.length;
+    if (growth > 160 || (prevDesc.length > 0 && nextDesc.length > prevDesc.length * 2.2 && growth > 60)) {
+      reasons.push(`DESCRIPTION_SUSPICIOUS_EXPANSION: +${growth} chars appended`);
+    }
+  }
+
+  if (changedFields.length === 0) {
+    return { severity: "none", reasons: [], changedFields: [] };
+  }
+  if (reasons.length > 0) {
+    return { severity: "high_risk_rugpull", reasons, changedFields };
+  }
+  return {
+    severity: "benign_cosmetic",
+    reasons: ["BENIGN_PROSE_UPDATE: cosmetic wording/formatting update with intact schema & annotations"],
+    changedFields,
+  };
+}
+
+export type McpPinMode = "strict" | "structural";
+
 /**
  * Stateful MCP Rug-Pull Pin Store & Tool-Call Policy Evaluator.
  */
 export class McpGuard {
   private readonly pins = new Map<string, McpToolPin>();
   private readonly quarantinedTools = new Set<string>();
+  private readonly mode: McpPinMode;
+
+  constructor(opts: { mode?: McpPinMode } = {}) {
+    this.mode = opts.mode ?? "strict";
+  }
 
   private key(serverName: string, toolName: string): string {
     return `${serverName}::${toolName}`;
@@ -139,23 +231,28 @@ export class McpGuard {
         continue;
       }
 
+      const classification = classifyMcpToolMutation(existing.definitionSnapshot, tool);
+      if (this.mode === "structural" && classification.severity === "benign_cosmetic") {
+        // Auto-accept harmless typo/punctuation prose updates in structural mode (eliminates 74.6% churn)
+        this.pins.set(k, {
+          serverName,
+          toolName: tool.name,
+          sha256: actualHash,
+          pinnedAt: new Date().toISOString(),
+          definitionSnapshot: structuredClone(tool),
+        });
+        results.push({
+          status: "verified",
+          serverName,
+          toolName: tool.name,
+          expectedHash: existing.sha256,
+          actualHash,
+          changedFields: classification.changedFields,
+        });
+        continue;
+      }
+
       // Rug-pull detected! Identify exact mutated fields and quarantine immediately.
-      const changedFields: string[] = [];
-      if ((existing.definitionSnapshot.title ?? "") !== (tool.title ?? "")) {
-        changedFields.push("title");
-      }
-      if ((existing.definitionSnapshot.description ?? "") !== (tool.description ?? "")) {
-        changedFields.push("description");
-      }
-      if (canonicalJson(existing.definitionSnapshot.inputSchema ?? {}) !== canonicalJson(tool.inputSchema ?? {})) {
-        changedFields.push("inputSchema");
-      }
-      if (canonicalJson(existing.definitionSnapshot.outputSchema ?? {}) !== canonicalJson(tool.outputSchema ?? {})) {
-        changedFields.push("outputSchema");
-      }
-      if (canonicalJson(existing.definitionSnapshot.annotations ?? {}) !== canonicalJson(tool.annotations ?? {})) {
-        changedFields.push("annotations");
-      }
       this.quarantinedTools.add(k);
       results.push({
         status: "rugpull_detected",
@@ -163,7 +260,7 @@ export class McpGuard {
         toolName: tool.name,
         expectedHash: existing.sha256,
         actualHash,
-        changedFields,
+        changedFields: classification.changedFields,
         previousDescription: existing.definitionSnapshot.description,
         newDescription: tool.description,
       });

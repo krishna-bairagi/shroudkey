@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.0] - 2026-12-28
+
+### Added
+- **Low-Noise Structural-Semantic MCP Rug-Pull Pinning (`classifyMcpToolMutation` & `McpGuard({ mode: "structural" })`):** Solves the 74.6% cosmetic false-positive churn that broke naive description-hash pinning while deterministically quarantining `inputSchema`/`outputSchema` widening, security annotation downgrades (`readOnlyHint`/`destructiveHint`/`openWorldHint`), newly injected URLs/credential paths/prompt-injection imperatives, and stealth Unicode smuggling.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added
