@@ -1,0 +1,10 @@
+{
+  "name": "@shroudkey/core",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Zero-dependency Ghost-Token engine, policy compiler, multi-encoding leak scanner, AWS SigV4 re-signer, MCP rug-pull verifier, ECC SSRF guard & Ed25519 flight-recorder ledger.",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

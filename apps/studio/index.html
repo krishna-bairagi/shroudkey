@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>shroudkey / Studio</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="studio.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to workspace</a>
+    <svg class="sr" aria-hidden="true">
+      <defs>
+        <symbol viewBox="0 0 32 36" id="mark">
+          <path
+            fill-rule="evenodd"
+            d="M16 0 31 6v10q0 12-15 20Q1 28 1 16V6ZM16 5 6 9v7q0 8 10 14 10-6 10-14V9ZM16 10a4 4 0 0 0-2 7.5L13 24h6l-1-6.5A4 4 0 0 0 16 10"
+          />
+        </symbol>
+        <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z" /></symbol>
+        <symbol id="i-sun" viewBox="0 0 24 24">
+          <path
+            d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"
+          />
+        </symbol>
+        <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h13v13H8zM4 16H3V3h13v1" /></symbol>
+        <symbol id="i-policy" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4" /></symbol>
+        <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 6l6 6-6 6m9 0h7" /></symbol>
+        <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4v16l14-8z" /></symbol>
+        <symbol id="i-file" viewBox="0 0 24 24">
+          <path d="M5 3h10l4 4v14H5zM14 3v5h5M11 12l-2 2 2 2m3-4 2 2-2 2" />
+        </symbol>
+        <symbol id="i-mcp" viewBox="0 0 24 24">
+          <path d="M9 3h6v6H9zM2 15h6v6H2zm14 0h6v6h-6zM5 15v-3h14v3M12 9v3" />
+        </symbol>
+        <symbol id="i-cloud" viewBox="0 0 24 24">
+          <path d="M7 18a5 5 0 1 1 .7-10 6.5 6.5 0 0 1 12 2.8A4 4 0 0 1 18 18Z" />
+        </symbol>
+        <symbol id="i-globe" viewBox="0 0 24 24">
+          <path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20Z" />
+        </symbol>
+        <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9 3 5 21M19 3l-4 18M3 9h18M2 15h18" /></symbol>
+        <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5" /></symbol>
+        <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6" /></symbol>
+        <symbol id="i-shield" viewBox="0 0 24 24">
+          <path d="M12 2l9 4v5q0 7-9 11-9-4-9-11V6zM8 12l3 3 5-6" />
+        </symbol>
+        <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10A8 8 0 1 0 19 16M20 4v6h-6" /></symbol>
+        <symbol id="i-box" viewBox="0 0 24 24">
+          <path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10" />
+        </symbol>
+        <symbol id="i-key" viewBox="0 0 24 24">
+          <path d="M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3v-3zM17 7h.01" />
+        </symbol>
+        <symbol id="i-stop" viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8ZM9 9h6v6H9z" /></symbol>
+        <symbol id="i-undo" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11q3-5 8-5a8 8 0 1 1-5 14" /></symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" />
+        </symbol>
+        <symbol id="i-layers" viewBox="0 0 24 24">
+          <path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+        </symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></symbol>
+        <symbol id="i-reset" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5" /></symbol>
+        <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5" /></symbol>
+        <symbol id="i-bell" viewBox="0 0 24 24">
+          <path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 3 4 0" />
+        </symbol>
+        <symbol id="i-link" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11" /></symbol>
+      </defs>
+    </svg>
+    <header class="top">
+      <div class="row wrap">
+        <span class="brand"
+          ><svg aria-hidden="true"><use href="#mark" /></svg>shroudkey</span
+        ><span class="slash">/</span><span class="product">Studio</span>
+        <span class="end tag" id="connection" role="status">Connecting…</span>
+        <button id="refresh" class="icon flat" aria-label="Refresh workspace" title="Refresh workspace">
+          <svg aria-hidden="true"><use href="#i-refresh" /></svg>
+        </button>
+        <button id="theme" class="icon flat" aria-label="Toggle light mode" aria-pressed="false">
+          <svg aria-hidden="true"><use href="#i-sun" /></svg>
+        </button>
+      </div>
+      <nav class="wrap row" aria-label="Studio">
+        <a href="#overview"
+          ><svg aria-hidden="true"><use href="#i-wave" /></svg> Overview</a
+        ><a href="#sessions"
+          ><svg aria-hidden="true"><use href="#i-layers" /></svg> Sessions</a
+        ><a href="#approvals"
+          ><svg aria-hidden="true"><use href="#i-bell" /></svg> Approvals <span id="pendingCount"></span></a
+        ><a href="#vault"
+          ><svg aria-hidden="true"><use href="#i-key" /></svg> Vault</a
+        ><a href="#pins"
+          ><svg aria-hidden="true"><use href="#i-mcp" /></svg> MCP pins</a
+        ><a href="#policy"
+          ><svg aria-hidden="true"><use href="#i-policy" /></svg> Policy</a
+        >
+      </nav>
+    </header>
+    <main id="main" class="wrap flow" tabindex="-1">
+      <div id="notice" role="status" class="row between" hidden></div>
+      <div id="errors" role="alert" class="bad" hidden></div>
+      <section id="overview" class="flow">
+        <div class="row between">
+          <div>
+            <h1>Session overview</h1>
+            <div class="row identity">
+              <select id="session" aria-label="Select session" disabled>
+                <option>Loading…</option></select
+              ><span id="mode" class="tag"></span>
+            </div>
+          </div>
+          <div class="row actions">
+            <button id="receipt" disabled>
+              <svg aria-hidden="true"><use href="#i-policy" /></svg> Receipt
+            </button>
+            <button id="learn" hidden>
+              <svg aria-hidden="true"><use href="#i-layers" /></svg> Learned policy
+            </button>
+            <button id="rollback" disabled>
+              <svg aria-hidden="true"><use href="#i-undo" /></svg> Incident rollback
+            </button>
+            <button class="danger" id="kill" disabled>
+              <svg aria-hidden="true"><use href="#i-stop" /></svg> Kill switch
+            </button>
+          </div>
+        </div>
+        <div id="metrics" class="panel grid"></div>
+        <div class="split">
+          <section class="panel recorder" aria-labelledby="flight">
+            <div class="bar row between">
+              <h2 class="row" id="flight">
+                <svg aria-hidden="true"><use href="#i-wave" /></svg> Flight recorder
+              </h2>
+              <span class="tag" id="chain"></span>
+            </div>
+            <div class="row filters">
+              <label class="row search"
+                ><svg aria-hidden="true"><use href="#i-search" /></svg
+                ><input type="search" id="search" placeholder="Filter events…" aria-label="Filter events"
+              /></label>
+              <select id="category" aria-label="Event category">
+                <option value="">All events</option>
+                <option>Allowed</option>
+                <option>Blocked</option>
+                <option>Held</option>
+                <option>MCP</option>
+                <option>Secrets</option>
+              </select>
+            </div>
+            <div class="columns eyebrow"><span>Time · local</span><span>Event</span><span>Detail</span></div>
+            <div id="feed"><p class="pad">Loading events…</p></div>
+          </section>
+          <aside class="flow">
+            <section class="panel">
+              <div class="bar row between">
+                <h2 class="row">
+                  <svg aria-hidden="true"><use href="#i-bell" /></svg> Approvals
+                </h2>
+                <a class="tag" href="#approvals"
+                  >View all <svg aria-hidden="true"><use href="#i-arrow" /></svg
+                ></a>
+              </div>
+              <div id="queue"></div>
+            </section>
+            <section class="panel">
+              <div class="bar row">
+                <h2 class="row">
+                  <svg aria-hidden="true"><use href="#i-box" /></svg> Session details
+                </h2>
+              </div>
+              <dl id="details" class="pad"></dl>
+            </section>
+          </aside>
+        </div>
+      </section>
+      <section id="sessions" class="flow" hidden>
+        <h1>Sessions</h1>
+        <p>Select a session to inspect its flight recorder and incident controls.</p>
+        <div id="list" class="panel"></div>
+      </section>
+      <section id="approvals" class="flow" hidden>
+        <h1>Approvals</h1>
+        <p>Pending across all sessions. Unanswered requests expire and are denied automatically.</p>
+        <div class="panel" id="requests"></div>
+      </section>
+      <section id="vault" class="flow" hidden>
+        <h1>Vault</h1>
+        <p>Public ghost fingerprints and authorized routes. Key values stay hidden.</p>
+        <div id="secrets" class="panel"></div>
+      </section>
+      <section id="pins" class="flow" hidden>
+        <h1>MCP pins</h1>
+        <p>Inspect pinned tool definitions and their SHA-256 fingerprints.</p>
+        <div id="tools" class="panel"></div>
+      </section>
+      <section id="policy" class="flow" hidden>
+        <h1>Policy</h1>
+        <div class="split">
+          <div class="panel">
+            <div class="row bar between">
+              <label for="toml" class="mono">shroudkey.toml</label>
+              <div class="row">
+                <button id="revert" disabled>Revert</button
+                ><button class="primary" id="save" disabled>Save policy</button>
+              </div>
+            </div>
+            <textarea id="toml" spellcheck="false" disabled></textarea>
+            <div class="pad mono" role="status" id="feedback">Loading policy…</div>
+          </div>
+          <section class="panel">
+            <h2 class="bar row">
+              <svg aria-hidden="true"><use href="#i-terminal" /></svg> Simulator
+            </h2>
+            <div class="pad flow">
+              <p>Evaluate a request against the saved policy. No request is sent to the target.</p>
+              <label>URL<input id="url" type="url" value="https://api.stripe.com/v1/charges" /></label>
+              <label
+                >Method<select id="method">
+                  <option>GET</option>
+                  <option>POST</option>
+                  <option>PUT</option>
+                  <option>PATCH</option>
+                  <option>DELETE</option>
+                  <option>HEAD</option>
+                  <option>OPTIONS</option>
+                </select></label
+              >
+              <label class="row"><input id="creds" type="checkbox" checked />With credentials</label>
+              <button id="simulate" disabled>
+                Simulate request <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+              </button>
+              <div id="evaluation" role="status" class="flow"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap row between">
+      <span class="row"
+        ><svg aria-hidden="true"><use href="#i-terminal" /></svg>
+        <span id="workspace" class="mono"></span></span
+      ><span id="version" class="tag"></span>
+    </footer>
+    <div role="status" id="toast" hidden></div>
+    <dialog aria-labelledby="modalTitle">
+      <div class="bar row between">
+        <h2 id="modalTitle"></h2>
+        <button id="close" class="icon flat" aria-label="Close">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <div class="pad flow" id="body"></div>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+{
+  "contract": "contract.md",
+  "targetViewports": ["390x844", "1440x900"],
+  "renderedEvidence": [
+    {"viewport":"1440x900","artifact":"lab1440.png","observation":"Dark playground shows the shield, install control, scenario navigation and live README scanner."},
+    {"viewport":"390x844","artifact":"lab390-light.png","observation":"Light playground wraps the engine label and puts the scenario picker above the editor."},
+    {"viewport":"1440x900","artifact":"studio1440.png","observation":"Dark Studio renders streamed markup as text and places pending decisions alongside the verified chain."},
+    {"viewport":"390x844","artifact":"studio390-light.png","observation":"Light Studio puts approvals first. All four learn-session actions fit in two columns."},
+    {"viewport":"390x844","artifact":"preview390.png","observation":"Empty session list selects the sample feed. The kill switch is disabled."}
+  ],
+  "accessibility": {
+    "status":"pass",
+    "evidence":"Chromium showed visible focus from the skip link into the lab and from search to category. The policy dialog received focus and Escape closed it. Reduced motion removed button transitions. A streamed HTML string produced no image element. Local fonts loaded. These checks do not certify assistive technology support."
+  },
+  "responsive": {"status":"pass","evidence":"No body overflow at the capture sizes across scenarios and Studio sections. Additional file previews checked widths from 320 to 1680 CSS pixels."},
+  "contentStates": {
+    "loading":{"status":"pass","evidence":"Held the status response. Loading events remained visible and kill was disabled."},
+    "empty":{"status":"pass","evidence":"A new in-memory store showed sample events. Filtering for a missing string gave the no-matches state."},
+    "error":{"status":"pass","evidence":"Invalid TOML produced an inline parse error. Both tamper checks detected the expected sequence."},
+    "partial":{"status":"pass","evidence":"A denied pins response left the vault list available and preserved the unsaved TOML draft."},
+    "permission":{"status":"pass","evidence":"An injected 403 on the pins endpoint displayed Access denied and the refresh action."},
+    "success":{"status":"pass","evidence":"All five real browser scenarios ran. All three approval choices worked and both receipt and policy downloads contained data."}
+  },
+  "limitations": [
+    "No local listening sockets. Playwright routed HTTP through a Bun adapter calling StudioControlServer with a disposable SQLite store and workspace. The kill callback was a test double. The finite event stream ends after both updates, so screenshots show reconnection.",
+    "Normal workflows had zero console errors. Intentional 400 and 403 responses were checked separately.",
+    "The supplied ECC Markdown did not include scripts/check-evidence.js. Artifact paths and observations were checked locally.",
+    "No production or cross-browser verification."
+  ]
+}

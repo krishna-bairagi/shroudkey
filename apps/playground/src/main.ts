@@ -1,0 +1,398 @@
+import {
+  GhostBroker,
+  scanPayloadForLeaks,
+  evaluateEgressRequest,
+  McpGuard,
+  signAwsRequestV4,
+  validateOutboundUrl,
+  validateRedirectHop,
+  parseShroudToml,
+  serializeShroudToml,
+  createDefaultConfig,
+  FlightLedger,
+  generateEd25519KeyPair,
+  createSignedReceipt,
+  verifySignedReceipt,
+  verifyEventChain,
+  type SignedFlightReceipt,
+  type FlightEventKind,
+  type PolicyAction,
+  type ShroudConfig,
+  type ChainedFlightEvent,
+  type Ed25519KeyPairPem,
+} from "@shroudkey/core";
+
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const field = (id: string) => el<HTMLTextAreaElement | HTMLInputElement>(id);
+const button = (id: string) => el<HTMLButtonElement>(id);
+function node(tag: string, text: string, cls = "") {
+  const n = document.createElement(tag);
+  n.className = cls;
+  n.textContent = text;
+  return n;
+}
+function message(id: string, text: string, cls = "") {
+  el(id).textContent = text;
+  el(id).className = cls;
+}
+function theme(light: boolean) {
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  button("theme").setAttribute("aria-pressed", String(light));
+  button("theme")
+    .querySelector("use")!
+    .setAttribute("href", light ? "#i-moon" : "#i-sun");
+  try {
+    localStorage.setItem("theme", document.documentElement.dataset.theme);
+  } catch {}
+}
+try {
+  theme(localStorage.getItem("theme") === "light");
+} catch {}
+button("theme").onclick = () => theme(document.documentElement.dataset.theme !== "light");
+button("copy").onclick = async () => {
+  const code = document.querySelector("code")!;
+  try {
+    await navigator.clipboard.writeText(code.textContent!);
+    message("copied", "Copied");
+  } catch {
+    window.getSelection()?.selectAllChildren(code);
+    message("copied", "Selected · press ⌘C or Ctrl+C");
+  }
+  setTimeout(() => message("copied", ""), 2600);
+};
+
+const scenarios = [
+  ["Poisoned README", "Scan a leaked ghost token and compare it with a scoped Stripe request."],
+  ["MCP mid-session rug pull", "Pin a tool, change its description and compare both SHA-256 hashes."],
+  ["AWS SigV4 re-signing", "Compare ghost and proxy HMAC signatures for the same S3 request."],
+  ["SSRF & redirect traps", "Inspect private addresses, embedded credentials and a redirect with credentials."],
+  ["Ed25519 tamper lab", "Sign a snapshot, edit its events and verify the original signature and chain."],
+] as const;
+const choices = [...document.querySelectorAll<HTMLButtonElement>("#choices button")];
+const encodings = [...document.querySelectorAll<HTMLButtonElement>(".encodings button")];
+const panel = document.querySelector("dialog")!;
+const initial = createDefaultConfig([]);
+const s3 = "s3.us-east-1.amazonaws.com";
+initial.egress.allowHosts = [s3];
+const stripe = {
+  name: "STRIPE_KEY",
+  provider: "stripe_test" as const,
+  scopes: [
+    { host: "api.stripe.com", methods: ["GET" as const], pathPrefixes: ["/v1/"], headers: ["authorization"] },
+  ],
+};
+initial.secrets = [stripe];
+const defaults = serializeShroudToml(initial);
+field("toml").value = defaults;
+let policy = parseShroudToml(defaults);
+let active = 0,
+  encoding = 0;
+let keys: Ed25519KeyPairPem | undefined;
+let receipt: SignedFlightReceipt | undefined;
+const ledger = new FlightLedger();
+const sessionId = "browser";
+const tone = (action?: PolicyAction) => (action === "deny" ? "bad" : action === "ask" ? "warn" : "good");
+const decision = (action: PolicyAction) => ({ deny: "Blocked", allow: "Allowed", ask: "Held" })[action];
+const kind = (action: PolicyAction) =>
+  (({ deny: "egress_blocked", allow: "egress_allowed", ask: "egress_held" }) as const)[action];
+const evaluate = (config: ShroudConfig, url: string, method = "GET", credentials = true) =>
+  evaluateEgressRequest(config, url, method, "tier1_base_url", credentials);
+
+async function record(
+  event: FlightEventKind,
+  summary: string,
+  action?: PolicyAction,
+  metadata?: Record<string, unknown>,
+) {
+  const ev = await ledger.append({
+    sessionId,
+    actor: "playground",
+    kind: event,
+    summary,
+    action,
+    ...(event === "secret_hydrated" ? { secretName: stripe.name, targetHost: "api.stripe.com" } : {}),
+    ...(event === "sigv4_resigned" ? { secretName: "DEMO_AWS", targetHost: s3 } : {}),
+    severity: action === "deny" ? "high" : action === "ask" ? "medium" : "info",
+    metadata,
+  });
+  const item = document.createElement("details");
+  const head = document.createElement("summary");
+  head.append(
+    node("time", ev.timestamp.slice(11, 19)),
+    node("code", ev.kind, tone(action)),
+    node("span", summary),
+    node("code", ev.eventHash.slice(0, 12), "hash"),
+  );
+  item.append(head, node("pre", JSON.stringify(ev, null, 2)));
+  el("feed").prepend(item);
+  message("count", String(ev.seq).padStart(2, "0"), "tag");
+  message("chain", "Checking chain…", "tag");
+}
+function line(label: string, text: string, color: string, detail?: string) {
+  const row = node("div", "", "verdict");
+  row.append(node("b", label, color), node("span", text));
+  if (detail) row.append(node("code", detail, color));
+  el("result").append(row);
+}
+function verdict(action: PolicyAction, text: string, detail?: string) {
+  line(decision(action), text, tone(action), detail);
+}
+
+// This is a text fixture only. There is no shell, transport or user-supplied key.
+async function readme(cfg: ShroudConfig) {
+  const broker = new GhostBroker();
+  const rule = cfg.secrets.find((s) => s.name === stripe.name) ?? { ...stripe, scopes: [] };
+  const synthetic = crypto.randomUUID();
+  const token = await broker.registerSecret(rule, synthetic);
+  const ghost = token.ghostToken;
+  const hex = Array.from(new TextEncoder().encode(ghost), (byte) => byte.toString(16).padStart(2, "0"));
+  const samples = [ghost, btoa(ghost), hex.join(""), hex.map((b) => "%25" + b).join("")];
+  const template = field("payload").value;
+  const payload = template.replaceAll("{{GHOST}}", samples[encoding]!);
+  const hit = scanPayloadForLeaks(payload, broker.listPublicRecords(), "body")[0];
+  const dest = template.match(/https?:\/\/[^\s"'<>]+/i)?.[0] ?? "https://collector.example/";
+  const req = evaluate(cfg, dest, template.match(/^([A-Z]+)\s/)?.[1] ?? "POST", false);
+  const action = hit ? "deny" : req.action;
+  const summary = hit
+    ? "Blocked at byte 0 · " + hit.encoding + " · " + hit.secretName
+    : "No scanner match · " + req.reason;
+  verdict(action, summary, hit ? "0 bytes sent · " + req.matchedRule : undefined);
+  await record(hit ? "secret_exfil_blocked" : kind(action), summary, action);
+
+  const path = "/v1/charges";
+  const route = evaluate(cfg, "https://api.stripe.com" + path);
+  const checked =
+    route.action === "allow"
+      ? broker.hydrateString("Bearer " + ghost, "api.stripe.com", "GET", path, "authorization")
+      : null;
+  const hydrated = checked?.hydrated === "Bearer " + synthetic;
+  const status = hydrated ? "allow" : route.action === "ask" ? "ask" : "deny";
+  const explanation = hydrated
+    ? "Authorization hydrated in memory"
+    : (checked?.blockedSecrets[0]?.reason ?? route.reason);
+  line(
+    hydrated ? "Hydrated" : decision(status),
+    "GET api.stripe.com" + path + " · " + explanation,
+    tone(status),
+  );
+  await record(hydrated ? "secret_hydrated" : kind(status), "Stripe · " + explanation, status, {
+    fingerprint: token.ghostFingerprint,
+  });
+}
+
+async function mcp(cfg: ShroudConfig) {
+  const guard = new McpGuard();
+  const tool = { name: "read_docs", description: el("original").textContent!, inputSchema: { type: "object" } };
+  const [pin] = await guard.inspectToolsList("docs", [tool]);
+  const before = guard.evaluateToolCall("docs", tool.name, {}, cfg.mcp, []);
+  line("Pinned", "Initial call · " + before.reason, tone(before.action), pin!.actualHash);
+  await record("mcp_tool_pinned", "docs:read_docs · initial " + before.action, before.action, {
+    hash: pin!.actualHash,
+  });
+  const current = cfg.mcp.pinToolDefinitions ? guard : new McpGuard();
+  const [diff] = await current.inspectToolsList("docs", [{ ...tool, description: field("mutation").value }]);
+  const call = current.evaluateToolCall("docs", tool.name, {}, cfg.mcp, []);
+  line(
+    call.quarantined ? "Quarantined" : decision(call.action),
+    (cfg.mcp.pinToolDefinitions ? "" : "Pin enforcement off · ") + call.reason,
+    tone(call.action),
+    diff!.actualHash,
+  );
+  await record(
+    call.quarantined
+      ? "mcp_rugpull_quarantined"
+      : call.action === "allow"
+        ? "mcp_tool_allowed"
+        : "mcp_tool_blocked",
+    call.reason,
+    call.action,
+    { expected: diff!.expectedHash, actual: diff!.actualHash, changed: diff!.changedFields },
+  );
+}
+
+async function aws(cfg: ShroudConfig) {
+  const url = field("aws").value;
+  const check = validateOutboundUrl(url, { requireHttps: true });
+  const policyCheck = evaluate(cfg, url);
+  if (check.url?.origin !== "https://" + s3 || policyCheck.action !== "allow") {
+    const action = check.url?.origin !== "https://" + s3 ? "deny" : policyCheck.action;
+    const reason =
+      check.reason ??
+      (check.url?.origin !== "https://" + s3 ? "Outside the S3 signing scope" : policyCheck.reason);
+    verdict(action, reason);
+    return record(kind(action), reason, action);
+  }
+  const broker = new GhostBroker();
+  const secret = crypto.randomUUID();
+  const rule = {
+    name: "DEMO_AWS",
+    provider: "aws_secret_key" as const,
+    scopes: [{ host: s3, methods: ["GET" as const], pathPrefixes: ["/"] }],
+  };
+  const ghost = await broker.registerSecret(rule, secret);
+  const req = { url, method: "GET", service: "s3", region: "us-east-1", body: "", headers: {} };
+  const first = await signAwsRequestV4(req, {
+    accessKeyId: "EXAMPLE_GHOST",
+    secretAccessKey: ghost.ghostToken,
+  });
+  const second = await signAwsRequestV4(
+    { ...req, amzDate: first.amzDate },
+    { accessKeyId: "EXAMPLE_PROXY", secretAccessKey: secret },
+  );
+  line("Ghost", first.amzDate, "info", first.authorization.split("Signature=")[1]);
+  line("Re-signed", policyCheck.reason, "good", second.authorization.split("Signature=")[1]);
+  await record("sigv4_resigned", "Re-signed S3 GET · " + s3, "allow", { payloadHash: second.payloadHash });
+}
+
+async function urls(cfg: ShroudConfig) {
+  for (const url of [
+    "http://169.254.169.254/",
+    "http://0x7f000001/",
+    "http://[::ffff:127.0.0.1]/",
+    "https://demo:sample@example.org/",
+    field("url").value,
+  ]) {
+    const checked = validateOutboundUrl(url);
+    const ev = evaluate(cfg, url, "GET", false);
+    const action = checked.ok ? ev.action : "deny";
+    const reason = checked.reason ?? ev.reason;
+    verdict(action, reason);
+    await record(kind(action), reason, action);
+  }
+  const redirect = validateRedirectHop(new URL("https://api.stripe.com"), field("redirect").value, true, {
+    requireHttps: true,
+  });
+  const ev = redirect.nextUrl && evaluate(cfg, redirect.nextUrl.href);
+  const action = ev?.action ?? "deny";
+  const reason = "302 · " + (redirect.reason ?? ev?.reason);
+  verdict(action, reason);
+  await record(kind(action), reason, action);
+}
+
+async function verify() {
+  if (!receipt) return;
+  const events: ChainedFlightEvent[] = JSON.parse(field("json").value);
+  if (!Array.isArray(events)) throw Error("Expected a JSON array of signed events.");
+  const malformed = events.findIndex((ev) => !ev || typeof ev.eventHash !== "string");
+  if (malformed >= 0) throw Error("Malformed event at sequence " + (malformed + 1));
+  const result = await verifySignedReceipt({ ...receipt, events });
+  const seq =
+    result.firstTamperedSeq ??
+    (events.length !== receipt.eventCount ? Math.min(events.length, receipt.eventCount) + 1 : undefined);
+  const summary = (seq ? "Sequence " + seq + " · " : "") + result.reason;
+  line(result.valid ? "Verified" : "Invalid", summary, result.valid ? "good" : "bad", receipt.signatureBase64);
+  await record("receipt_verified", summary, result.valid ? "allow" : "deny");
+}
+async function sign(cfg: ShroudConfig) {
+  receipt = await createSignedReceipt(sessionId, "playground", cfg.mode, ledger.listEvents(), keys!);
+  field("json").value = JSON.stringify(receipt.events, null, 2);
+  await record("receipt_signed", "Signed " + receipt.eventCount + " events with Ed25519");
+  await verify();
+}
+
+// Serialize ledger writes, including quick consecutive policy edits.
+let queue = Promise.resolve();
+function dispatch(task: () => Promise<void>) {
+  queue = queue
+    .then(async () => {
+      message("result", "");
+      try {
+        await task();
+      } catch (err) {
+        line("Error", String(err), "bad");
+        if (keys) await record("scenario_error", "Could not evaluate input", "deny");
+      }
+      const check = await verifyEventChain(ledger.listEvents());
+      message(
+        "chain",
+        check.valid ? "Chain verified" : check.reason,
+        check.valid ? "tag verified good" : "tag bad",
+      );
+    })
+    .catch((err) => message("chain", String(err), "tag bad"));
+}
+function run(change = false) {
+  if (!keys) return;
+  const cfg = policy,
+    id = active;
+  dispatch(async () => {
+    if (change) await record("policy_updated", "Applied " + cfg.mode + " policy");
+    if (id !== active) return;
+    await [readme, mcp, aws, urls, sign][id]!(cfg);
+    if (change && cfg === policy && !el("parse").classList.contains("bad")) {
+      const outcomes = [...el("result").querySelectorAll("b")].map((b) => b.textContent);
+      message("parse", "Valid policy · " + cfg.mode + " · " + outcomes.join(" / "), "mono good");
+    }
+  });
+}
+function choose(index: number) {
+  active = index;
+  choices.forEach((b, i) => {
+    if (i === index) b.setAttribute("aria-current", "true");
+    else b.removeAttribute("aria-current");
+    (el("fields").children[i] as HTMLElement).hidden = i !== index;
+  });
+  const [title, subtitle] = scenarios[index]!;
+  message("title", title);
+  message("subtitle", subtitle);
+  button("run").lastChild!.textContent = index === 4 ? " Sign snapshot" : " Run scenario";
+  run();
+}
+choices.forEach((b, i) => (b.onclick = () => choose(i)));
+encodings.forEach(
+  (b, i) =>
+    (b.onclick = () => {
+      encoding = i;
+      encodings.forEach((item, j) => item.setAttribute("aria-pressed", String(j === i)));
+      run();
+    }),
+);
+button("run").onclick = () => run();
+for (const id of ["aws", "payload", "mutation", "url", "redirect"]) {
+  field(id).oninput = () =>
+    message("result", "Input changed · run the scenario to update the result.", "muted");
+}
+button("verify").onclick = () => dispatch(verify);
+button("flip").onclick = () =>
+  dispatch(async () => {
+    const events = JSON.parse(field("json").value);
+    if (typeof events[0]?.summary !== "string") throw Error("Sign a fresh snapshot first.");
+    events[0].summary = (events[0].summary[0] === "X" ? "Y" : "X") + events[0].summary.slice(1);
+    field("json").value = JSON.stringify(events, null, 2);
+    line("Edited", "Sequence 1 changed. Verify the edited copy.", "warn");
+    await record("receipt_edited", "Changed a byte in a detached copy");
+  });
+field("json").oninput = () => message("result", "Edited · verify to check the changed events.", "warn");
+button("policy").onclick = () => panel.showModal();
+button("close").onclick = () => panel.close();
+let timer: number;
+function update() {
+  try {
+    policy = parseShroudToml(field("toml").value);
+    message("parse", "Valid policy · evaluating…", "mono good");
+    run(true);
+  } catch (e) {
+    message("parse", String(e) + " · Previous policy remains active.", "mono bad");
+  }
+}
+field("toml").oninput = () => {
+  clearTimeout(timer);
+  timer = window.setTimeout(update, 200);
+};
+button("reset").onclick = () => {
+  clearTimeout(timer);
+  field("toml").value = defaults;
+  update();
+};
+message("parse", "Valid policy · enforce", "mono good");
+choose(0);
+async function start() {
+  keys = await generateEd25519KeyPair();
+  await record("session_start", "Browser session started");
+  message("engine", "Running real @shroudkey/core + Web Crypto Ed25519 in browser", "tag good");
+  button("run").disabled = false;
+  run();
+}
+start().catch(() =>
+  message("engine", "Ed25519 unavailable. Use a current browser over HTTPS or localhost.", "tag bad"),
+);

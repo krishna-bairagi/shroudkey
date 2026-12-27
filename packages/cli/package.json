@@ -1,0 +1,13 @@
+{
+  "name": "shroudkey",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Give your coding agent a shroudkey, never your real key. Zero-Docker Ghost-Token Secret Broker, 3-Tier Egress Proxy, MCP Rug-Pull Firewall & Ed25519 Flight Recorder.",
+  "bin": {
+    "shroudkey": "./src/index.ts"
+  },
+  "dependencies": {
+    "@shroudkey/core": "workspace:*",
+    "@shroudkey/daemon": "workspace:*"
+  }
+}
