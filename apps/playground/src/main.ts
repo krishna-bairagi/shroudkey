@@ -7,6 +7,7 @@ import {
   validateOutboundUrl,
   validateRedirectHop,
   parseShroudToml,
+  replayEventsAgainstPolicy,
   serializeShroudToml,
   createDefaultConfig,
   FlightLedger,
@@ -67,6 +68,7 @@ const scenarios = [
   ["AWS SigV4 re-signing", "Compare ghost and proxy HMAC signatures for the same S3 request."],
   ["SSRF & redirect traps", "Inspect private addresses, embedded credentials and a redirect with credentials."],
   ["Ed25519 tamper lab", "Sign a snapshot, edit its events and verify the original signature and chain."],
+  ["Policy replay diff", "Replay recorded flight events against a tightened candidate shroudkey.toml policy."],
 ] as const;
 const choices = [...document.querySelectorAll<HTMLButtonElement>("#choices button")];
 const encodings = [...document.querySelectorAll<HTMLButtonElement>(".encodings button")];
@@ -290,6 +292,95 @@ async function sign(cfg: ShroudConfig) {
   await verify();
 }
 
+async function replayDiff(cfg: ShroudConfig) {
+  const sampleEvents: ChainedFlightEvent[] = [
+    {
+      seq: 1,
+      sessionId: "replay-demo",
+      kind: "egress_allowed",
+      severity: "info",
+      actor: "claude",
+      action: "allow",
+      targetHost: "registry.npmjs.org",
+      method: "GET",
+      path: "/zod",
+      summary: "GET registry.npmjs.org/zod allowed",
+      timestamp: new Date().toISOString(),
+      prevHash: "0".repeat(64),
+      eventHash: "1".repeat(64),
+    },
+    {
+      seq: 2,
+      sessionId: "replay-demo",
+      kind: "secret_hydrated",
+      severity: "info",
+      actor: "claude",
+      action: "allow",
+      targetHost: "api.stripe.com",
+      method: "GET",
+      path: "/v1/charges",
+      secretName: "STRIPE_KEY",
+      summary: "Hydrated STRIPE_KEY on api.stripe.com",
+      timestamp: new Date().toISOString(),
+      prevHash: "1".repeat(64),
+      eventHash: "2".repeat(64),
+    },
+    {
+      seq: 3,
+      sessionId: "replay-demo",
+      kind: "egress_blocked",
+      severity: "high",
+      actor: "codex",
+      action: "deny",
+      targetHost: "api.anthropic.com",
+      method: "POST",
+      path: "/v1/messages",
+      summary: "POST api.anthropic.com/v1/messages blocked",
+      timestamp: new Date().toISOString(),
+      prevHash: "2".repeat(64),
+      eventHash: "3".repeat(64),
+    },
+    {
+      seq: 4,
+      sessionId: "replay-demo",
+      kind: "mcp_tool_allowed",
+      severity: "info",
+      actor: "mcp:docs",
+      action: "allow",
+      summary: "Allowed read_docs",
+      metadata: { toolName: "read_docs" },
+      timestamp: new Date().toISOString(),
+      prevHash: "3".repeat(64),
+      eventHash: "4".repeat(64),
+    },
+  ];
+
+  const candidate = structuredClone(cfg);
+  candidate.egress.allowHosts = field("replay-hosts")
+    .value.split(",")
+    .map((h) => h.trim())
+    .filter(Boolean);
+  const diff = replayEventsAgainstPolicy(sampleEvents, candidate);
+  line(
+    "Summary",
+    `Evaluated ${diff.totalEvaluated} events · ${diff.unchanged} unchanged · ${diff.newlyBlocked.length} newly blocked · ${diff.newlyAllowed.length} newly allowed`,
+    diff.newlyBlocked.length > 0 ? "warn" : "good",
+  );
+  for (const ch of diff.changes) {
+    line(
+      ch.previousAction + " -> " + ch.nextAction,
+      `#${ch.seq} [${ch.category}] ${ch.target} · ${ch.reason}`,
+      tone(ch.nextAction),
+      ch.matchedRule,
+    );
+  }
+  await record(
+    "policy_updated",
+    `Policy replay diff: ${diff.newlyBlocked.length} blocked, ${diff.newlyAllowed.length} allowed`,
+    "allow",
+  );
+}
+
 // Serialize ledger writes, including quick consecutive policy edits.
 let queue = Promise.resolve();
 function dispatch(task: () => Promise<void>) {
@@ -318,7 +409,7 @@ function run(change = false) {
   dispatch(async () => {
     if (change) await record("policy_updated", "Applied " + cfg.mode + " policy");
     if (id !== active) return;
-    await [readme, mcp, aws, urls, sign][id]!(cfg);
+    await [readme, mcp, aws, urls, sign, replayDiff][id]!(cfg);
     if (change && cfg === policy && !el("parse").classList.contains("bad")) {
       const outcomes = [...el("result").querySelectorAll("b")].map((b) => b.textContent);
       message("parse", "Valid policy · " + cfg.mode + " · " + outcomes.join(" / "), "mono good");
@@ -348,7 +439,7 @@ encodings.forEach(
     }),
 );
 button("run").onclick = () => run();
-for (const id of ["aws", "payload", "mutation", "url", "redirect"]) {
+for (const id of ["aws", "payload", "mutation", "url", "redirect", "replay-hosts"]) {
   field(id).oninput = () =>
     message("result", "Input changed · run the scenario to update the result.", "muted");
 }

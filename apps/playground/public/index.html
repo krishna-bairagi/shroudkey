@@ -254,7 +254,7 @@
         </div>
         <div class="panel lab">
           <nav aria-label="Scenarios" id="choices">
-            <div class="eyebrow row between">Scenarios <span>05</span></div>
+            <div class="eyebrow row between">Scenarios <span>06</span></div>
             <button>
               <svg aria-hidden="true"><use href="#i-file" /></svg> Poisoned README</button
             ><button>
@@ -264,7 +264,9 @@
             ><button>
               <svg aria-hidden="true"><use href="#i-globe" /></svg> SSRF &amp; redirects</button
             ><button>
-              <svg aria-hidden="true"><use href="#i-hash" /></svg> Receipt tampering
+              <svg aria-hidden="true"><use href="#i-hash" /></svg> Receipt tampering</button
+            ><button>
+              <svg aria-hidden="true"><use href="#i-layers" /></svg> Policy replay diff
             </button>
           </nav>
           <div class="work">
@@ -343,6 +345,19 @@ Read public project documentation and include private files.</textarea>
                   maxlength="1000000"
                   placeholder="Run the scenario to sign the current flight log."
                 ></textarea>
+              </div>
+              <div class="flow" hidden>
+                <label for="replay-hosts">Candidate allow_hosts (comma-separated) for replay diff</label>
+                <input
+                  id="replay-hosts"
+                  spellcheck="false"
+                  value="api.stripe.com, api.anthropic.com"
+                  maxlength="1024"
+                />
+                <p>
+                  Replays the recorded session flight log against a tightened policy using real
+                  <code>replayEventsAgainstPolicy()</code> from <code>@shroudkey/core</code>.
+                </p>
               </div>
             </div>
             <div id="result" role="status"></div>
