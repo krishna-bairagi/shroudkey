@@ -9,7 +9,26 @@
 
 ### [Try the Live Interactive Attack/Defense Playground →](https://shroudkey-playground-krishna-bairagis-projects-3d510404.vercel.app)
 
-*(Runs the real bundled `@shroudkey/core` engine + Web Crypto Ed25519 directly in your browser — zero mocks, zero backend proxy needed.)*
+*(Runs the real bundled `@shroudkey/core v0.5.0` engine + Web Crypto Ed25519 + OTLP & HMAC alert exporter directly in your browser — zero mocks, zero backend proxy needed.)*
+
+### 3-Second SHA-256 Verified Install (`v0.5.0`)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/krishna-bairagi/shroudkey/main/install.sh | sh
+shroudkey demo
+```
+
+### Part of the 5-Layer Autonomous Agent Safety Quintet (`v0.5.0`)
+
+| Plane | Flagship | Live Browser Playground | Responsibility |
+| :--- | :--- | :--- | :--- |
+| **1. Secrets & Egress** | **`ShroudKey`** | [Live Playground](https://shroudkey-playground-krishna-bairagis-projects-3d510404.vercel.app) | Ghost tokens, SigV4, Tier-2 TLS, MCP rug-pull & Dual-Lattice Trifecta |
+| **2. Code Causality** | **[AlibiLock](https://github.com/krishna-bairagi/alibilock)** | [Live Playground](https://alibilock-playground-krishna-bairagis-projects-3d510404.vercel.app) | Coding-agent transcript causality, anti-test-gaming & PR dossiers |
+| **3. Internal SQL** | **[RowLatch](https://github.com/krishna-bairagi/rowlatch)** | [Live Playground](https://rowlatch-playground-krishna-bairagis-projects-3d510404.vercel.app) | Postgres/MySQL/SQLite FK cascades, DDL locks, SQL grain & CAS UNDO |
+| **4. External APIs** | **[IdemSeal](https://github.com/krishna-bairagi/idemseal)** | [Live Playground](https://idemseal-playground-krishna-bairagis-projects-3d510404.vercel.app) | Side-effect idempotency, 504 read-back, webhooks, Escrow & LIFO sagas |
+| **5. Browser / DOM** | **[DomClamp](https://github.com/krishna-bairagi/domclamp)** | [Live Playground](https://domclamp-playground-krishna-bairagis-projects-3d510404.vercel.app) | DOM TOCTOU witness, hidden-AXTree firewall & Live 5-Plane Quintet Studio |
+
+> Track all 5 Flagships, live playgrounds & CI status on the **[AI Lab Radar Dashboard](https://ai-lab-radar-krishna-bairagis-projects-3d510404.vercel.app)**.
 
 ![ShroudKey Interactive Attack/Defense Playground](docs/ui/lab1440.png)
 
