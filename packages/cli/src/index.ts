@@ -12,6 +12,7 @@ import {
   createDefaultConfig,
   createSignedReceipt,
   parseShroudToml,
+  replayEventsAgainstPolicy,
   scanPayloadForLeaks,
   serializeShroudToml,
   synthesizeLearnedPolicy,
@@ -33,6 +34,7 @@ import {
   spawnSandboxed,
 } from "@shroudkey/daemon";
 import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.ts";
+import { runShroudDoctor } from "./doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
 const VERSION = "0.2.0";
@@ -84,6 +86,8 @@ COMMANDS:
   hook install <target>     Install PreToolUse guard for claude, codex, or opencode
   hook check --stdin        Evaluate a PreToolUse JSON payload (exit 2 blocks tool call)
   studio [--port 7331]      Launch live interactive ShroudKey Web Studio
+  replay <sid> [--policy F] Replay recorded session flight log against a candidate shroudkey.toml
+  doctor [--json]           Run 7-point OS sandbox, vault, policy, hook & CA health diagnostics
   receipt <session-id>      Export signed Ed25519 PR Security Receipt (--out file.json | --markdown)
   verify <receipt.json>     Independently verify SHA-256 flight chain & Ed25519 signature
   ci-check <receipt.json>   Enforce cryptographic receipt & zero-exfil/rug-pull PR gates in CI
@@ -306,6 +310,7 @@ async function cmdRun(cwd: string, args: string[], forceLearn = false): Promise<
     studio = new StudioControlServer({
       port: 7331,
       workspaceDir: resolve(cwd),
+      stateDir: sdir,
       config: cfg,
       vault,
       broker,
@@ -468,6 +473,7 @@ async function cmdStudio(cwd: string, args: string[]): Promise<number> {
   const server = new StudioControlServer({
     port,
     workspaceDir: resolve(cwd),
+    stateDir: sdir,
     config: cfg,
     vault,
     broker,
@@ -741,6 +747,55 @@ export async function main(argv: string[] = process.argv.slice(2), cwd: string =
       return cmdCiCheck(cwd, argv.slice(1));
     case "studio":
       return cmdStudio(cwd, argv.slice(1));
+    case "doctor": {
+      const report = runShroudDoctor(cwd);
+      if (argv.includes("--json")) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`shroudkey doctor v${VERSION} (${report.platform})`);
+        console.log("=".repeat(64));
+        for (const c of report.checks) {
+          const icon = c.status === "pass" ? "[PASS]" : c.status === "warn" ? "[WARN]" : "[FAIL]";
+          console.log(`  ${icon} ${c.label}: ${c.detail}`);
+        }
+      }
+      return report.ok ? 0 : 1;
+    }
+    case "replay": {
+      const sid = argv[1];
+      if (!sid) {
+        console.error("Usage: shroudkey replay <session-id> [--policy <candidate.toml>] [--json]");
+        return 2;
+      }
+      const policyIdx = argv.indexOf("--policy");
+      const candidateCfg =
+        policyIdx !== -1 && argv[policyIdx + 1]
+          ? parseShroudToml(readFileSync(resolve(cwd, argv[policyIdx + 1]!), "utf8"))
+          : loadOrDefaultConfig(cwd);
+      const sdir = shroudDir(cwd);
+      const store = new FlightStore(join(sdir, "flight.db"));
+      const events = store.listEvents(sid, 0);
+      store.close();
+      if (events.length === 0) {
+        console.error(`No flight events found for session: ${sid}`);
+        return 1;
+      }
+      const diff = replayEventsAgainstPolicy(events, candidateCfg);
+      if (argv.includes("--json")) {
+        console.log(JSON.stringify({ sessionId: sid, diff }, null, 2));
+      } else {
+        console.log(`Policy Replay Diff for session ${sid}:`);
+        console.log(`  Evaluated:     ${diff.totalEvaluated}`);
+        console.log(`  Unchanged:     ${diff.unchanged}`);
+        console.log(`  Newly Blocked: ${diff.newlyBlocked.length}`);
+        console.log(`  Newly Held:    ${diff.newlyHeld.length}`);
+        console.log(`  Newly Allowed: ${diff.newlyAllowed.length}`);
+        for (const ch of diff.changes) {
+          console.log(`  - #${ch.seq} [${ch.category}] ${ch.target}: ${ch.previousAction} -> ${ch.nextAction} (${ch.matchedRule})`);
+        }
+      }
+      return 0;
+    }
     case "receipt": {
       const sid = argv[1];
       if (!sid) {

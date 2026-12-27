@@ -32,6 +32,7 @@ import {
   createSignedReceipt,
   generateEd25519KeyPair,
   parseShroudToml,
+  replayEventsAgainstPolicy,
   serializeShroudToml,
   signAwsRequestV4,
 } from "@shroudkey/core";
@@ -42,8 +43,10 @@ import {
   McpStdioProxy,
   ProjectCaAuthority,
   ShroudProxyServer,
+  StudioControlServer,
 } from "@shroudkey/daemon";
 import { main as cliMain } from "../../packages/cli/src/index.ts";
+import { runShroudDoctor } from "../../packages/cli/src/doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook } from "../../packages/cli/src/hooks.ts";
 
 /** Helper: send an HTTPS request over an HTTP CONNECT proxy trusting ONLY the project CA! */
@@ -394,6 +397,99 @@ describe("ShroudKey v0.2.0 — Tier-2 TLS Interception, Agent Hooks, CI Gate & C
       mcpProxy.stop();
       await done;
       store.close();
+    }
+  });
+
+  test("shroudkey doctor + Policy Replay Diff (CLI & Studio Control API /api/sessions/:id/replay)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shroudkey-replay-"));
+    const prevHome = process.env["SHROUDKEY_HOME"];
+    process.env["SHROUDKEY_HOME"] = join(dir, ".ext-home");
+    try {
+      // 1. Initialize workspace & run `shroudkey doctor`
+      expect(await cliMain(["init"], dir)).toBe(0);
+      const doc = runShroudDoctor(dir);
+      expect(doc.checks.length).toBe(7);
+      expect(doc.checks.find((c) => c.id === "policy_toml")?.status).toBe("pass");
+      expect(await cliMain(["doctor", "--json"], dir)).toBe(0);
+
+      // 2. Seed a recorded flight session and replay it against a tighter airgap policy!
+      const store = new FlightStore(":memory:");
+      await store.appendEvent({
+        sessionId: "rep-1",
+        kind: "egress_allowed",
+        severity: "info",
+        actor: "claude",
+        action: "allow",
+        targetHost: "registry.npmjs.org",
+        method: "GET",
+        path: "/zod",
+        summary: "GET registry.npmjs.org/zod allowed",
+      });
+      await store.appendEvent({
+        sessionId: "rep-1",
+        kind: "egress_blocked",
+        severity: "high",
+        actor: "claude",
+        action: "deny",
+        targetHost: "api.custom.example",
+        method: "POST",
+        path: "/v1/run",
+        summary: "POST api.custom.example blocked",
+      });
+      await store.appendEvent({
+        sessionId: "rep-1",
+        kind: "mcp_tool_allowed",
+        severity: "info",
+        actor: "mcp:docs",
+        action: "allow",
+        summary: "Allowed read_docs",
+        metadata: { toolName: "read_docs" },
+      });
+
+      const tightCfg = createDefaultConfig(["strict-airgap"]);
+      tightCfg.egress.allowHosts = ["api.custom.example"];
+      tightCfg.mcp.denyTools = ["read_docs"];
+
+      const diff = replayEventsAgainstPolicy(store.listEvents("rep-1", 0), tightCfg);
+      expect(diff.totalEvaluated).toBe(3);
+      expect(diff.newlyBlocked.map((c) => c.target)).toEqual(["GET registry.npmjs.org/zod", "docs:read_docs"]);
+      expect(diff.newlyAllowed.map((c) => c.target)).toEqual(["POST api.custom.example/v1/run"]);
+
+      // 3. Verify Studio Control API `POST /api/sessions/:id/replay` works with bearer auth
+      const vault = new LocalVault(join(dir, ".vault"));
+      const ctrl = new StudioControlServer({
+        port: 0,
+        workspaceDir: dir,
+        stateDir: join(dir, ".vault"),
+        config: createDefaultConfig(),
+        vault,
+        broker: new GhostBroker(),
+        guard: new McpGuard(),
+        store,
+        approvals: new ApprovalQueue(500),
+      });
+      await ctrl.start();
+      try {
+        const resp = await fetch(`${ctrl.url}/api/sessions/rep-1/replay`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${ctrl.authToken}`,
+          },
+          body: JSON.stringify({ toml: serializeShroudToml(tightCfg) }),
+        });
+        expect(resp.status).toBe(200);
+        const body = (await resp.json()) as { diff: { newlyBlocked: unknown[]; newlyAllowed: unknown[] } };
+        expect(body.diff.newlyBlocked).toHaveLength(2);
+        expect(body.diff.newlyAllowed).toHaveLength(1);
+      } finally {
+        await ctrl.stop();
+        store.close();
+      }
+    } finally {
+      if (prevHome === undefined) delete process.env["SHROUDKEY_HOME"];
+      else process.env["SHROUDKEY_HOME"] = prevHome;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

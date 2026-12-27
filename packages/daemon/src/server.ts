@@ -12,6 +12,7 @@ import {
   createSignedReceipt,
   evaluateEgressRequest,
   parseShroudToml,
+  replayEventsAgainstPolicy,
   serializeShroudToml,
   synthesizeLearnedPolicy,
   verifyEventChain,
@@ -25,6 +26,8 @@ import type { LocalVault } from "./vault.ts";
 export interface ControlServerOptions {
   port?: number;
   workspaceDir: string;
+  /** External ShroudKey state directory (used for Shadow-Git checkpoint rollback). */
+  stateDir?: string;
   config: ShroudConfig;
   vault: LocalVault;
   broker: GhostBroker;
@@ -192,7 +195,7 @@ export class StudioControlServer {
         const secrets = this.opts.broker.listPublicRecords();
         sendJson(res, 200, {
           service: "shroudkeyd",
-          version: "0.1.0",
+          version: "0.2.0",
           mode: this.opts.config.mode,
           canKill: Boolean(this.opts.onKillSession),
           workspaceDir: this.opts.workspaceDir,
@@ -327,6 +330,25 @@ export class StudioControlServer {
         return;
       }
 
+      const replayMatch = /^\/api\/sessions\/([^/]+)\/replay$/.exec(path);
+      if (replayMatch && method === "POST") {
+        const sid = replayMatch[1]!;
+        const body = await readJsonBody(req);
+        let candidate = this.opts.config;
+        if (typeof body["toml"] === "string" && body["toml"].trim()) {
+          try {
+            candidate = parseShroudToml(body["toml"]);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+        const events = this.opts.store.listEvents(sid, 0);
+        const diff = replayEventsAgainstPolicy(events, candidate);
+        sendJson(res, 200, { sessionId: sid, diff });
+        return;
+      }
+
       const killMatch = /^\/api\/sessions\/([^/]+)\/kill$/.exec(path);
       if (killMatch && method === "POST") {
         const sid = killMatch[1]!;
@@ -349,7 +371,7 @@ export class StudioControlServer {
           sendJson(res, 404, { error: `No rollback checkpoint recorded for session ${sid}` });
           return;
         }
-        const out = restoreWorkspaceCheckpoint(sess.cwd, sess.checkpointRef);
+        const out = restoreWorkspaceCheckpoint(sess.cwd, sess.checkpointRef, this.opts.stateDir);
         this.opts.store.updateSessionStatus(sid, "rolled_back", new Date().toISOString());
         await this.opts.store.appendEvent({
           sessionId: sid,
