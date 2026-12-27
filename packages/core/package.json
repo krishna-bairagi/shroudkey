@@ -1,10 +1,24 @@
 {
   "name": "@shroudkey/core",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "type": "module",
-  "description": "Zero-dependency Ghost-Token engine, policy compiler, multi-encoding leak scanner, AWS SigV4 re-signer, MCP rug-pull verifier, ECC SSRF guard & Ed25519 flight-recorder ledger.",
+  "description": "Zero-dependency Ghost-Token engine, policy compiler, multi-encoding leak scanner, AWS SigV4 re-signer, structural MCP rug-pull firewall, Dual-Lattice Trifecta & Ed25519 ledger.",
   "main": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts"
-  }
+  },
+  "license": "Apache-2.0",
+  "homepage": "https://shroudkey-playground-krishna-bairagis-projects-3d510404.vercel.app",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/krishna-bairagi/shroudkey.git",
+    "directory": "packages/core"
+  },
+  "bugs": {
+    "url": "https://github.com/krishna-bairagi/shroudkey/issues"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ]
 }
