@@ -1,6 +1,6 @@
 {
   "name": "@shroudkey/daemon",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "Local zero-Docker ShroudKey daemon: AES-256-GCM vault, 3-tier egress proxy, Seatbelt/bwrap sandbox launcher, MCP proxy, SQLite WAL flight recorder & Studio API.",
   "main": "./src/index.ts",

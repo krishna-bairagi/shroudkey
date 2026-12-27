@@ -8,3 +8,4 @@ export * from "./policy.ts";
 export * from "./ledger.ts";
 export * from "./replay.ts";
 export * from "./capability-lattice.ts";
+export * from "./otlp.ts";

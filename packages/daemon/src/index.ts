@@ -7,3 +7,4 @@ export * from "./mcp-proxy.ts";
 export * from "./rollback.ts";
 export * from "./server.ts";
 export * from "./tls-ca.ts";
+export * from "./webhook-notifier.ts";

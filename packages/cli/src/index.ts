@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   McpGuard,
+  buildOtlpTracePayload,
   createDefaultConfig,
   createSignedReceipt,
   parseShroudToml,
@@ -29,6 +30,7 @@ import {
   ShroudProxyServer,
   StudioControlServer,
   createWorkspaceCheckpoint,
+  pushOtlpTraces,
   resolveExternalStateDir,
   restoreWorkspaceCheckpoint,
   spawnSandboxed,
@@ -37,7 +39,7 @@ import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.
 import { runShroudDoctor } from "./doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
-const VERSION = "0.2.0";
+const VERSION = "0.4.0";
 
 function shroudDir(cwd: string): string {
   // Store vault, master key, SQLite flight DB & shadow git OUTSIDE the workspace!
@@ -89,6 +91,7 @@ COMMANDS:
   replay <sid> [--policy F] Replay recorded session flight log against a candidate shroudkey.toml
   doctor [--json]           Run 7-point OS sandbox, vault, policy, hook & CA health diagnostics
   receipt <session-id>      Export signed Ed25519 PR Security Receipt (--out file.json | --markdown)
+  export otlp <session-id>  Export OpenTelemetry OTLP/HTTP JSON traces (--out file.json | --endpoint URL)
   verify <receipt.json>     Independently verify SHA-256 flight chain & Ed25519 signature
   ci-check <receipt.json>   Enforce cryptographic receipt & zero-exfil/rug-pull PR gates in CI
   rollback <session-id>     1-click restore workspace to pre-session Shadow-Git checkpoint
@@ -826,6 +829,47 @@ export async function main(argv: string[] = process.argv.slice(2), cwd: string =
         } else {
           console.log(json);
         }
+      }
+      return 0;
+    }
+    case "export": {
+      const fmt = argv[1];
+      const sid = argv[2];
+      if (fmt !== "otlp" || !sid) {
+        console.error("Usage: shroudkey export otlp <session-id> [--out traces.json] [--endpoint http(s)://.../v1/traces]");
+        return 2;
+      }
+      const sdir = shroudDir(cwd);
+      const store = new FlightStore(join(sdir, "flight.db"));
+      const sess = store.getSession(sid);
+      if (!sess) {
+        console.error(`Session not found: ${sid}`);
+        store.close();
+        return 1;
+      }
+      const events = store.listEvents(sid, 10_000);
+      store.close();
+      const epIdx = argv.indexOf("--endpoint");
+      if (epIdx !== -1 && argv[epIdx + 1]) {
+        const res = await pushOtlpTraces(events, argv[epIdx + 1]!, {
+          agentName: sess.agent,
+          allowLoopbackForTests: argv.includes("--allow-loopback"),
+        });
+        if (!res.ok) {
+          console.error(`OTLP push failed: ${res.error}`);
+          return 1;
+        }
+        console.log(`Pushed ${events.length} OTLP spans for ${sid} -> HTTP ${res.statusCode}`);
+        return 0;
+      }
+      const payload = await buildOtlpTracePayload(events, { agentName: sess.agent });
+      const json = JSON.stringify(payload, null, 2) + "\n";
+      const outIdx = argv.indexOf("--out");
+      if (outIdx !== -1 && argv[outIdx + 1]) {
+        writeFileSync(resolve(cwd, argv[outIdx + 1]!), json, "utf8");
+        console.log(`Wrote ${events.length} OTLP spans to ${argv[outIdx + 1]}`);
+      } else {
+        console.log(json);
       }
       return 0;
     }
