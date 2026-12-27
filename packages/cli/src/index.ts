@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   McpGuard,
+  classifyMcpToolMutation,
   buildOtlpTracePayload,
   createDefaultConfig,
   createSignedReceipt,
@@ -18,6 +19,7 @@ import {
   serializeShroudToml,
   synthesizeLearnedPolicy,
   verifySignedReceipt,
+  type McpToolDefinition,
   type ShroudConfig,
   type SignedFlightReceipt,
 } from "@shroudkey/core";
@@ -39,7 +41,7 @@ import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.
 import { runShroudDoctor } from "./doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
-const VERSION = "0.4.0";
+const VERSION = "0.6.0";
 
 function shroudDir(cwd: string): string {
   // Store vault, master key, SQLite flight DB & shadow git OUTSIDE the workspace!
@@ -725,10 +727,46 @@ export async function main(argv: string[] = process.argv.slice(2), cwd: string =
       return cmdRun(cwd, argv.slice(1), false);
     case "learn":
       return cmdRun(cwd, argv.slice(1), true);
-    case "mcp":
+    case "mcp": {
       if (argv[1] === "wrap") return cmdMcpWrap(cwd, argv.slice(2));
-      console.error("Usage: shroudkey mcp wrap [--name <server>] -- <cmd...>");
+      if (argv[1] === "diff") {
+        const rest = argv.slice(2);
+        const modeIdx = rest.indexOf("--mode");
+        const mode = modeIdx !== -1 && rest[modeIdx + 1] === "strict" ? "strict" : "structural";
+        const asJson = rest.includes("--json");
+        const positional = rest.filter((a, i) => !a.startsWith("--") && (modeIdx === -1 || i !== modeIdx + 1));
+        if (positional.length < 2) {
+          console.error("Usage: shroudkey mcp diff <before.json> <after.json> [--mode structural|strict] [--json]");
+          return 2;
+        }
+        const beforeRaw = JSON.parse(readFileSync(resolve(cwd, positional[0]!), "utf8")) as McpToolDefinition[] | { tools: McpToolDefinition[] };
+        const afterRaw = JSON.parse(readFileSync(resolve(cwd, positional[1]!), "utf8")) as McpToolDefinition[] | { tools: McpToolDefinition[] };
+        const beforeTools = Array.isArray(beforeRaw) ? beforeRaw : beforeRaw.tools ?? [];
+        const afterTools = Array.isArray(afterRaw) ? afterRaw : afterRaw.tools ?? [];
+        const prevByName = new Map(beforeTools.map((t) => [t.name, t]));
+        const results = afterTools.map((nextTool) => {
+          const prev = prevByName.get(nextTool.name);
+          if (!prev) {
+            return { toolName: nextTool.name, status: "new", severity: "none", reasons: [], changedFields: [] };
+          }
+          const c = classifyMcpToolMutation(prev, nextTool);
+          const blocked = mode === "strict" ? c.severity !== "none" : c.severity === "high_risk_rugpull";
+          return { toolName: nextTool.name, status: blocked ? "blocked_rugpull" : "accepted", ...c };
+        });
+        const blockedCount = results.filter((r) => r.status === "blocked_rugpull").length;
+        if (asJson) {
+          console.log(JSON.stringify({ mode, toolsScanned: results.length, blockedCount, results }, null, 2));
+        } else {
+          console.log(`ShroudKey MCP Diff (${mode} mode): ${results.length} tool(s), ${blockedCount} blocked`);
+          for (const r of results) {
+            console.log(`  [${r.status.toUpperCase()}] ${r.toolName} (${r.severity}) ${r.reasons.join("; ")}`);
+          }
+        }
+        return blockedCount > 0 ? 2 : 0;
+      }
+      console.error("Usage: shroudkey mcp <wrap|diff> ...");
       return 2;
+    }
     case "scan": {
       const target = argv[1] ? resolve(cwd, argv[1]) : cwd;
       const hits = scanDirectoryForRawSecrets(target);
