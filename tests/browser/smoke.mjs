@@ -45,6 +45,10 @@ try {
   await page.locator("#run").click();
   await page.getByText(/Ed25519|signature|verified/i).first().waitFor({ state: "visible" });
 
+  // Exercise v0.5 OTLP & Signed Webhook Alert exporter
+  await page.locator("#otlp-export").click();
+  await page.getByText(/OTLP_AND_HMAC_VERIFIED/i).first().waitFor({ state: "visible" });
+
   // Mobile layout check
   await page.setViewportSize({ width: 390, height: 844 });
   assert.deepEqual(errors, [], `Browser errors detected: ${errors.join("; ")}`);

@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.0] - 2026-12-28
+
+### Added
+- **Live Browser OTLP Trace & Signed Alert Exporter (`Export OTLP & Sign Alert (v0.5)`):** Runs `buildOtlpTracePayload`, `signShroudWebhook`, and `verifyShroudWebhook` live via Web Crypto inside the Flight Recorder bar.
+- **Real Headless Chrome Playwright Playground CI E2E & SHA-256 Verified 1-Command Installer (`install.sh`).**
+
+## [0.4.0] - 2026-12-27
+
+### Added
+- **OpenTelemetry OTLP/HTTP JSON Trace Exporter & Constant-Time HMAC-SHA256 Signed Alert Webhooks (`packages/core/src/otlp.ts`).**
+
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Dual-Lattice Lethal-Trifecta Breaker (Bell-LaPadula × Biba) & Offline Ed25519 Capability-Ratchet Warrants.**
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

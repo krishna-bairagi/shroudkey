@@ -15,6 +15,9 @@ import {
   generateLatticeKeyPair,
   mintRootWarrant,
   signDestinationCoSign,
+  buildOtlpTracePayload,
+  signShroudWebhook,
+  verifyShroudWebhook,
   generateEd25519KeyPair,
   createSignedReceipt,
   verifySignedReceipt,
@@ -524,6 +527,28 @@ for (const id of ["aws", "payload", "mutation", "url", "redirect", "replay-hosts
 }
 el<HTMLInputElement>("lattice-cosign").onchange = () => run();
 button("verify").onclick = () => dispatch(verify);
+button("otlp-export").onclick = async () => {
+  try {
+    const events = ledger.listEvents();
+    const otlp = await buildOtlpTracePayload(events, { serviceName: "shroudkey-playground" });
+    const spanCount = otlp.resourceSpans[0]?.scopeSpans[0]?.spans.length ?? 0;
+    const body = JSON.stringify({ event: "shroudkey.flight_export", spanCount });
+    const signed = await signShroudWebhook(body, "shroudkey_demo_hmac_secret", 1766889900);
+    const verified = await verifyShroudWebhook(
+      body,
+      { "x-shroudkey-timestamp": signed.timestamp, "x-shroudkey-signature-256": signed.signatureHeader },
+      "shroudkey_demo_hmac_secret",
+      { nowSec: 1766889905 }
+    );
+    message(
+      "otlp-status",
+      verified.valid ? `OTLP_AND_HMAC_VERIFIED · spans=${spanCount}` : `HMAC_FAILED · ${verified.reason}`,
+      verified.valid ? "tag verified good" : "tag bad",
+    );
+  } catch (err) {
+    message("otlp-status", String(err), "tag bad");
+  }
+};
 button("flip").onclick = () =>
   dispatch(async () => {
     const events = JSON.parse(field("json").value);
