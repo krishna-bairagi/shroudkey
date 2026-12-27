@@ -1,0 +1,65 @@
+name: Release & SLSA Provenance
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish or update (e.g. v0.6.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build, Verify & Publish Standalone CLI Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "latest"
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Typecheck & Deterministic Test Suite
+        run: |
+          bun run typecheck
+          bun test
+
+      - name: Build standalone CLI bundle & SHA-256 manifest
+        run: |
+          bun run build:cli
+          bun dist/shroudkey.js demo
+          mkdir -p release-assets
+          cp dist/shroudkey.js release-assets/shroudkey.js
+          (cd release-assets && sha256sum shroudkey.js > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Generate SLSA Build Provenance Attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/shroudkey.js
+
+      - name: Publish GitHub Release Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/shroudkey.js release-assets/SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/shroudkey.js release-assets/SHA256SUMS.txt \
+              --title "shroudkey $RELEASE_TAG" \
+              --generate-notes
+          fi
