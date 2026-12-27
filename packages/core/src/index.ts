@@ -11,3 +11,4 @@ export * from "./capability-lattice.ts";
 export * from "./otlp.ts";
 export * from "./mcp-config-audit.ts";
 export * from "./fetch-middleware.ts";
+export * from "./stream-scrubber.ts";

@@ -10,6 +10,7 @@
 
 import { GhostBroker, hostMatchesPattern } from "./ghost.ts";
 import { scanBytesForLeaks, scanPayloadForLeaks } from "./scanner.ts";
+import { createSecretScrubbingTransformStream } from "./stream-scrubber.ts";
 import { isPrivateOrReservedIp, validateOutboundUrl, validateRedirectHop } from "./url-guard.ts";
 
 export class ShroudKeyBlockedError extends Error {
@@ -341,8 +342,31 @@ export function createShroudKeyFetch(opts: ShroudKeyFetchOptions): typeof fetch 
       scrubbedHeaders.set(k, s.scrubbed);
     });
 
-    const rawBuf = new Uint8Array(await finalRes.arrayBuffer());
     const contentType = finalRes.headers.get("content-type") ?? "";
+
+    // v1.3.0 (P1-SK4): Stream text/event-stream (OpenAI/Anthropic SSE) live through cross-chunk TransformStream scrubber!
+    if (contentType.trim().toLowerCase().startsWith("text/event-stream") && finalRes.body) {
+      scrubbedHeaders.delete("content-length");
+      const streamScrubber = createSecretScrubbingTransformStream(opts.broker, {
+        onScrubbed: (names) => {
+          for (const n of names) scrubbedSecrets.add(n);
+        },
+      });
+      opts.onAuditEvent?.({
+        decision: "ALLOW",
+        url: currentUrl.toString(),
+        method: currentMethod,
+        hydratedSecrets: Array.from(hydratedSecrets),
+        scrubbedSecrets: Array.from(scrubbedSecrets),
+      });
+      return new Response(finalRes.body.pipeThrough(streamScrubber), {
+        status: finalRes.status,
+        statusText: finalRes.statusText,
+        headers: scrubbedHeaders,
+      });
+    }
+
+    const rawBuf = new Uint8Array(await finalRes.arrayBuffer());
 
     // P0-SK3: Never silently corrupt binary or non-UTF-8 bytes; only rewrite UTF-8 text when scrubbing actually occurred!
     if (isUtf8TextualContentType(contentType)) {

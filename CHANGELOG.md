@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0] — 2026-12-28
+
+### Cross-Chunk Sliding-Window SSE Streaming Secret Scrubber (P1-SK4)
+- **Zero-Buffering SSE Scrubber (`stream-scrubber.ts`):** Added `createSecretScrubbingTransformStream()` and wired it into `createShroudKeyFetch()` for `text/event-stream` (OpenAI/Anthropic streaming) responses — holding a deterministic carry-over tail across arbitrary TCP/SSE chunk boundaries so split secrets are scrubbed live with a configurable `maxTotalBytes` DoS ceiling.
+- **Tests:** Added `tests/integration/v130_stream_scrubber.test.ts` (`46/46` tests passing).
+
 ## [1.2.0] — 2026-12-28
 
 ### Red-Team Hardening of `createShroudKeyFetch` (Claude Opus Audit — P0-SK1..SK3, P1-SK5..SK8)
