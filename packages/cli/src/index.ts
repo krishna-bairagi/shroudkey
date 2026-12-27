@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import {
   McpGuard,
   auditMcpConfig,
+  buildMcpConfigSarif,
   classifyMcpToolMutation,
   buildOtlpTracePayload,
   createDefaultConfig,
@@ -42,7 +43,7 @@ import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.
 import { runShroudDoctor } from "./doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
-const VERSION = "0.7.0";
+const VERSION = "0.9.0";
 
 function shroudDir(cwd: string): string {
   // Store vault, master key, SQLite flight DB & shadow git OUTSIDE the workspace!
@@ -771,11 +772,18 @@ export async function main(argv: string[] = process.argv.slice(2), cwd: string =
     case "audit-mcp": {
       const file = argv[1];
       if (!file || file.startsWith("--")) {
-        console.error("Usage: shroudkey audit-mcp <mcp-config.json> [--json]");
+        console.error("Usage: shroudkey audit-mcp <mcp-config.json> [--sarif mcp-audit.sarif] [--json]");
         return 2;
       }
       const raw = JSON.parse(readFileSync(resolve(cwd, file), "utf8")) as Record<string, unknown>;
       const report = auditMcpConfig(raw as Parameters<typeof auditMcpConfig>[0]);
+      const sarifIdx = argv.indexOf("--sarif");
+      if (sarifIdx !== -1 && argv[sarifIdx + 1]) {
+        const sarifOut = resolve(cwd, argv[sarifIdx + 1]!);
+        mkdirSync(dirname(sarifOut), { recursive: true });
+        writeFileSync(sarifOut, JSON.stringify(buildMcpConfigSarif(report, file, VERSION), null, 2) + "\n", "utf8");
+        console.log(`Wrote SARIF 2.1.0 report to ${argv[sarifIdx + 1]}`);
+      }
       if (argv.includes("--json")) {
         console.log(JSON.stringify(report, null, 2));
       } else {

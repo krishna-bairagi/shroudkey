@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0] — 2026-12-28
+
+### Unified OASIS SARIF 2.1.0 & GitHub PR Code Scanning
+- **MCP Config SARIF 2.1.0 (`buildMcpConfigSarif`):** Emits OASIS SARIF 2.1.0 (`SHROUDKEY.MCP_CFG_*`) via `shroudkey audit-mcp <mcp.json> --sarif <out>` for native GitHub PR Code Scanning annotations.
+- **GitHub Action (`action.yml`):** Added `mcp-config` and `mcp-sarif` inputs running isolated via `--no-env-file`.
+- **Tests:** Added `tests/integration/v090_sarif_audit.test.ts` (`42/42` tests passing).
+
 ## [0.8.0] — 2026-12-28
 
 ### Security Hardening (Claude Opus Red-Team Audit — P0-1 through P0-7 + P1s)

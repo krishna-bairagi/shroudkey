@@ -37,6 +37,14 @@ inputs:
     description: "MCP diff mode: 'structural' (v0.6 low-noise default) or 'strict'."
     required: false
     default: "structural"
+  mcp-config:
+    description: "Optional v0.7.0/v0.9.0 MCP config JSON file (.mcp.json / claude_desktop_config.json) to audit."
+    required: false
+    default: ""
+  mcp-sarif:
+    description: "Optional v0.9.0 SARIF 2.1.0 output path for mcp-config audit findings (for GitHub Code Scanning)."
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -57,6 +65,8 @@ runs:
         SHROUDKEY_MCP_BEFORE: ${{ inputs.mcp-before }}
         SHROUDKEY_MCP_AFTER: ${{ inputs.mcp-after }}
         SHROUDKEY_MCP_MODE: ${{ inputs.mcp-mode }}
+        SHROUDKEY_MCP_CONFIG: ${{ inputs.mcp-config }}
+        SHROUDKEY_MCP_SARIF: ${{ inputs.mcp-sarif }}
         SHROUDKEY_ACTION_PATH: ${{ github.action_path }}
         SHROUDKEY_WORKSPACE: ${{ github.workspace }}
       run: |
@@ -83,4 +93,11 @@ runs:
             "$(resolve_path "$SHROUDKEY_MCP_BEFORE")" \
             "$(resolve_path "$SHROUDKEY_MCP_AFTER")" \
             --mode "$SHROUDKEY_MCP_MODE"
+        fi
+        if [ -n "$SHROUDKEY_MCP_CONFIG" ]; then
+          MCP_ARGS=("audit-mcp" "$(resolve_path "$SHROUDKEY_MCP_CONFIG")")
+          if [ -n "$SHROUDKEY_MCP_SARIF" ]; then
+            MCP_ARGS+=("--sarif" "$(resolve_path "$SHROUDKEY_MCP_SARIF")")
+          fi
+          bun run --no-env-file "$SHROUDKEY_ACTION_PATH/packages/cli/src/index.ts" "${MCP_ARGS[@]}"
         fi
