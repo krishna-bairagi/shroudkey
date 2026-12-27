@@ -15,7 +15,7 @@
  *     REFUSES to launch unless `allowUnsandboxedFallback: true` is explicitly passed!
  */
 
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -240,19 +240,43 @@ export function spawnSandboxed(spec: SandboxLaunchSpec): ManagedSandboxedProcess
         }
       }
       // Protect shroudkey.toml read-only inside workspace!
-      const tomlPath = join(resolve(spec.cwd), "shroudkey.toml");
+      const absCwd = resolve(spec.cwd);
+      const tomlPath = join(absCwd, "shroudkey.toml");
       if (existsSync(tomlPath)) {
         bwrapArgs.push("--ro-bind", tomlPath, tomlPath);
       }
-      // Shadow sensitive credential directories & stateDir with empty tmpfs!
-      const maskDirs = [
+      // Shadow sensitive credential directories (with empty tmpfs) AND files (with /dev/null)!
+      // Also expand `.env*` files inside workspace root so plaintext env files are masked cleanly.
+      const envFilesInCwd: string[] = [];
+      try {
+        for (const entry of readdirSync(absCwd)) {
+          if (entry === ".env" || entry.startsWith(".env.")) {
+            envFilesInCwd.push(join(absCwd, entry));
+          }
+        }
+      } catch {
+        // ignore unreadable cwd
+      }
+      const maskTargets = [
         ...ALWAYS_DENY_READ_DIRS.map((p) => expandHomePath(p, spec.cwd)),
-        ...spec.sandboxConfig.denyReadPaths.map((p) => expandHomePath(p, spec.cwd)),
+        ...spec.sandboxConfig.denyReadPaths
+          .filter((p) => !p.includes("*"))
+          .map((p) => expandHomePath(p, spec.cwd)),
+        ...envFilesInCwd,
+        join(absCwd, ".shroudkey"),
         ...(spec.stateDir ? [resolve(spec.stateDir)] : []),
       ];
-      for (const abs of new Set(maskDirs)) {
-        if (existsSync(abs)) {
-          bwrapArgs.push("--tmpfs", abs);
+      for (const abs of new Set(maskTargets)) {
+        if (!existsSync(abs)) continue;
+        try {
+          const st = lstatSync(abs);
+          if (st.isDirectory()) {
+            bwrapArgs.push("--tmpfs", abs);
+          } else {
+            bwrapArgs.push("--ro-bind", "/dev/null", abs);
+          }
+        } catch {
+          // ignore inaccessible path
         }
       }
       bwrapArgs.push("--", spec.command, ...spec.args);

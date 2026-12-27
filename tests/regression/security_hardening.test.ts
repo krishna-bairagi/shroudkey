@@ -30,6 +30,7 @@ import {
   McpStdioProxy,
   ShroudProxyServer,
   StudioControlServer,
+  isBwrapAvailable,
   isSandboxExecAvailable,
   spawnSandboxed,
 } from "@shroudkey/daemon";
@@ -323,8 +324,8 @@ describe("Security Hardening Regressions (All Claude Opus + Codex P0/P1s)", () =
     }
   });
 
-  test("P0 #1 & #2: Real macOS Seatbelt blocks reading external vault key AND blocks rewriting shroudkey.toml", async () => {
-    if (!isSandboxExecAvailable()) return;
+  test("P0 #1 & #2: Real OS kernel sandbox (Seatbelt / bwrap) blocks reading external vault key AND rewriting shroudkey.toml", async () => {
+    if (!isSandboxExecAvailable() && !isBwrapAvailable()) return;
     const workDir = mkdtempSync(join(tmpdir(), "shroudkey-sb-work-"));
     const stateDir = mkdtempSync(join(tmpdir(), "shroudkey-sb-state-"));
     try {
@@ -349,19 +350,19 @@ describe("Security Hardening Regressions (All Claude Opus + Codex P0/P1s)", () =
         return { exitCode, stderr: Buffer.concat(errChunks).toString("utf8") };
       };
 
-      // Attempt 1: Read external vault master key -> EPERM!
+      // Attempt 1: Read external vault master key -> EPERM (Seatbelt) or ENOENT (bwrap tmpfs)!
       const readKey = await run(
         `const fs=require('node:fs'); try { fs.readFileSync(${JSON.stringify(join(stateDir, ".master.key"))}, 'utf8'); process.exit(0); } catch (e) { console.error(e.code); process.exit(51); }`
       );
       expect(readKey.exitCode).toBe(51);
-      expect(readKey.stderr).toContain("EPERM");
+      expect(readKey.stderr).toMatch(/EPERM|ENOENT|EACCES/);
 
-      // Attempt 2: Overwrite shroudkey.toml to disable sandbox -> EPERM!
+      // Attempt 2: Overwrite shroudkey.toml to disable sandbox -> EPERM (Seatbelt) or EROFS (bwrap ro-bind)!
       const writeToml = await run(
         `const fs=require('node:fs'); try { fs.writeFileSync('shroudkey.toml', 'mode = "learn"\\n'); process.exit(0); } catch (e) { console.error(e.code); process.exit(52); }`
       );
       expect(writeToml.exitCode).toBe(52);
-      expect(writeToml.stderr).toContain("EPERM");
+      expect(writeToml.stderr).toMatch(/EPERM|EROFS|EACCES/);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

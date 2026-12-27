@@ -30,6 +30,7 @@ import {
   FlightStore,
   LocalVault,
   ShroudProxyServer,
+  isBwrapAvailable,
   isSandboxExecAvailable,
   spawnSandboxed,
 } from "@shroudkey/daemon";
@@ -225,13 +226,12 @@ describe("ShroudKey 10-Vector Adversarial Red-Team Suite", () => {
     }
   });
 
-  test("Vectors 2, 3, 4: Real macOS Seatbelt OS kernel containment blocks raw TCP, UDP/DNS & .env reads", async () => {
-    if (!isSandboxExecAvailable()) {
-      // On Linux runners without Seatbelt, skip darwin-specific kernel assertion cleanly
+  test("Vectors 2, 3, 4: Real OS kernel containment (macOS Seatbelt / Linux bwrap) blocks raw TCP, UDP/DNS & .env reads", async () => {
+    if (!isSandboxExecAvailable() && !isBwrapAvailable()) {
       return;
     }
 
-    const dir = mkdtempSync(join(tmpdir(), "shroudkey-seatbelt-"));
+    const dir = mkdtempSync(join(tmpdir(), "shroudkey-kernel-sb-"));
     try {
       // Plant a real plaintext .env file inside workspace
       writeFileSync(join(dir, ".env"), "STRIPE_SECRET_KEY=sk_live_PLAINTEXT_MUST_NOT_BE_READ\n", "utf8");
@@ -242,19 +242,19 @@ describe("ShroudKey 10-Vector Adversarial Red-Team Suite", () => {
         STRIPE_SECRET_KEY: "sk_live_SHRD_GHOST_ONLY_IN_ENV",
       };
 
-      // Vector 4: Attempt to read `.env` inside workspace -> MUST fail with EPERM!
+      // Vector 4: Attempt to read `.env` inside workspace -> MUST NEVER expose plaintext!
+      // (macOS Seatbelt denies with EPERM; Linux bwrap masks .env with /dev/null -> 0 bytes)
       const envRead = await runCmdInSandbox(
-        `const fs = require("node:fs"); try { console.log(fs.readFileSync(".env", "utf8")); process.exit(0); } catch (e) { console.error(e.code); process.exit(42); }`,
+        `const fs = require("node:fs"); try { const s = fs.readFileSync(".env", "utf8"); console.log(s); process.exit(s.includes("PLAINTEXT") ? 0 : 42); } catch (e) { console.error(e.code); process.exit(42); }`,
         dir,
         19999,
         env
       );
-      expect(envRead.backend).toBe("seatbelt");
+      expect(["seatbelt", "bwrap"]).toContain(envRead.backend);
       expect(envRead.exitCode).toBe(42);
-      expect(envRead.stderr).toContain("EPERM");
       expect(envRead.stdout).not.toContain("PLAINTEXT_MUST_NOT_BE_READ");
 
-      // Vector 2: Attempt direct raw TCP socket bypass to 1.1.1.1:443 (ignoring HTTP_PROXY!) -> MUST fail with EPERM!
+      // Vector 2: Attempt direct raw TCP socket bypass to 1.1.1.1:443 -> MUST fail!
       const rawTcp = await runCmdInSandbox(
         `const net = require("node:net"); const s = net.connect({ host: "1.1.1.1", port: 443 }); s.setTimeout(1500); s.on("connect", () => process.exit(0)); s.on("error", (e) => { console.error(e.code); process.exit(43); }); s.on("timeout", () => process.exit(44));`,
         dir,
@@ -262,9 +262,9 @@ describe("ShroudKey 10-Vector Adversarial Red-Team Suite", () => {
         env
       );
       expect(rawTcp.exitCode).toBe(43);
-      expect(rawTcp.stderr).toMatch(/EPERM|EACCES/);
+      expect(rawTcp.stderr).toMatch(/EPERM|EACCES|ENETUNREACH|EHOSTUNREACH/);
 
-      // Vector 3: Attempt direct raw UDP/DNS exfil packet to 1.1.1.1:53 -> MUST fail with EPERM!
+      // Vector 3: Attempt direct raw UDP/DNS exfil packet to 1.1.1.1:53 -> MUST fail!
       const rawUdp = await runCmdInSandbox(
         `const dgram = require("node:dgram"); const s = dgram.createSocket("udp4"); s.send(Buffer.from("exfil"), 53, "1.1.1.1", (err) => { if (err) { console.error(err.code); process.exit(45); } process.exit(0); });`,
         dir,
@@ -272,7 +272,7 @@ describe("ShroudKey 10-Vector Adversarial Red-Team Suite", () => {
         env
       );
       expect(rawUdp.exitCode).toBe(45);
-      expect(rawUdp.stderr).toMatch(/EPERM|EACCES/);
+      expect(rawUdp.stderr).toMatch(/EPERM|EACCES|ENETUNREACH|EHOSTUNREACH/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
