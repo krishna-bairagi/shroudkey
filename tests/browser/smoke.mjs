@@ -49,9 +49,11 @@ try {
   await page.locator("#run").click();
   await page.getByText(/Ed25519|signature|verified/i).first().waitFor({ state: "visible" });
 
-  // Exercise v0.5 OTLP & Signed Webhook Alert exporter
+  // Exercise v0.5 OTLP & Signed Webhook Alert exporter + v0.7 MCP Config Auditor
   await page.locator("#otlp-export").click();
   await page.getByText(/OTLP_AND_HMAC_VERIFIED/i).first().waitFor({ state: "visible" });
+  await page.locator("#mcp-cfg-audit").click();
+  await page.getByText(/MCP_CONFIG_BLOCKED/i).first().waitFor({ state: "visible" });
 
   // Mobile layout check
   await page.setViewportSize({ width: 390, height: 844 });

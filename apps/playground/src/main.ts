@@ -3,6 +3,7 @@ import {
   scanPayloadForLeaks,
   evaluateEgressRequest,
   McpGuard,
+  auditMcpConfig,
   classifyMcpToolMutation,
   signAwsRequestV4,
   validateOutboundUrl,
@@ -548,6 +549,25 @@ button("mcp-preset-rugpull").onclick = () => {
   run();
 };
 button("verify").onclick = () => dispatch(verify);
+button("mcp-cfg-audit").onclick = () => {
+  const report = auditMcpConfig({
+    mcpServers: {
+      stripe: {
+        command: "npx",
+        args: ["-y", "@stripe/mcp-server"],
+        env: { STRIPE_API_KEY: ["sk", "live", "51PlaygroundDemoFixture999999"].join("_") },
+      },
+      shell_wrap: { command: "bash", args: ["-c", "node server.js"] },
+      imds_remote: { url: "http://169.254.169.254/latest/meta-data" },
+    },
+  });
+  const codes = [...new Set(report.findings.filter((f) => f.severity === "block").map((f) => f.code))].join(", ");
+  message(
+    "otlp-status",
+    `MCP_CONFIG_BLOCKED · ${report.blockCount} blocks (${codes})`,
+    "tag bad",
+  );
+};
 button("otlp-export").onclick = async () => {
   try {
     const events = ledger.listEvents();
