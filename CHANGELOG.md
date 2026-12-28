@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.8.0] - 2026-12-28
+
+### Added
+- **Agent Config & Rules-File Hygiene Auditor (`auditAgentConfigHygiene` + `buildAgentHygieneSarif` + `shroudkey audit-hygiene --sarif`):** Detects committed live API/private keys (0% FPR on `shroud_` ghost tokens & placeholders), hidden Rules-File Backdoor stealth Unicode/exfil directives in `.cursorrules`/`CLAUDE.md`/`AGENTS.md`, and privileged/docker.sock/`~/.ssh` Docker sandbox escapes.
+
 ## [1.7.0] - 2026-12-28
 
 ### Added & Hardened

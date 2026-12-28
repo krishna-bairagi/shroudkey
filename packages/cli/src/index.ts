@@ -9,7 +9,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   McpGuard,
+  auditAgentConfigHygiene,
   auditMcpConfig,
+  buildAgentHygieneSarif,
   buildMcpConfigSarif,
   classifyMcpToolMutation,
   buildOtlpTracePayload,
@@ -43,7 +45,7 @@ import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.
 import { runShroudDoctor } from "./doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 
 function shroudDir(cwd: string): string {
   // Store vault, master key, SQLite flight DB & shadow git OUTSIDE the workspace!
@@ -972,6 +974,40 @@ export async function main(argv: string[] = process.argv.slice(2), cwd: string =
       store.close();
       console.log(`Restored workspace ${sess.cwd} to checkpoint ${sess.checkpointRef} (${res.commit.slice(0, 10)})`);
       return 0;
+    }
+    case "audit-hygiene": {
+      const sarifIdx = argv.indexOf("--sarif");
+      const sarifArg = sarifIdx !== -1 ? argv[sarifIdx + 1] : undefined;
+      const files: Array<{ filename: string; content: string }> = [];
+      for (let i = 1; i < argv.length; i++) {
+        const a = argv[i]!;
+        if (a === "--sarif") { i++; continue; }
+        if (a.startsWith("--")) continue;
+        const abs = resolve(cwd, a);
+        if (existsSync(abs) && statSync(abs).isFile()) {
+          files.push({ filename: a, content: readFileSync(abs, "utf8") });
+        }
+      }
+      if (files.length === 0) {
+        console.error("Usage: shroudkey audit-hygiene <file...> [--sarif hygiene.sarif] [--json]");
+        return 2;
+      }
+      const report = auditAgentConfigHygiene(files);
+      if (sarifArg) {
+        const sarifOut = resolve(cwd, sarifArg);
+        mkdirSync(dirname(sarifOut), { recursive: true });
+        writeFileSync(sarifOut, JSON.stringify(buildAgentHygieneSarif(report, VERSION), null, 2) + "\n", "utf8");
+        console.log(`Wrote SARIF 2.1.0 report to ${sarifArg}`);
+      }
+      if (argv.includes("--json")) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`ShroudKey Agent Hygiene Audit: ${report.passed ? "PASSED" : "BLOCKED"} (${report.filesScanned} files, ${report.blockCount} blocks)`);
+        for (const f of report.findings) {
+          console.log(`  [${f.severity.toUpperCase()}] ${f.code} (${f.file}:${f.lineNumber}): ${f.remediation}`);
+        }
+      }
+      return report.passed ? 0 : 2;
     }
     case "demo":
       return cmdDemo();

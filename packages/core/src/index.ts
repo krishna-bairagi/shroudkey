@@ -12,3 +12,4 @@ export * from "./otlp.ts";
 export * from "./mcp-config-audit.ts";
 export * from "./fetch-middleware.ts";
 export * from "./stream-scrubber.ts";
+export * from "./hygiene-audit.ts";
