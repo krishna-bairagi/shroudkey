@@ -95,8 +95,33 @@ export function isPrivateOrReservedIp(rawHost: string): { blocked: boolean; rang
   const cleaned = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!cleaned) return { blocked: true, range: "empty host" };
 
-  if (cleaned === "localhost" || cleaned.endsWith(".localhost") || cleaned.endsWith(".local")) {
-    return { blocked: true, range: "localhost/mDNS" };
+  if (
+    cleaned === "localhost" ||
+    cleaned.endsWith(".localhost") ||
+    cleaned.endsWith(".local") ||
+    cleaned === "metadata.google.internal" ||
+    cleaned === "metadata.goog" ||
+    cleaned === "metadata.azure.internal" ||
+    cleaned === "instance-data" ||
+    cleaned.endsWith(".internal")
+  ) {
+    return { blocked: true, range: "localhost/mDNS/cloud-metadata-internal" };
+  }
+
+  // Block wildcard DNS-rebinding reflection domains (nip.io, sslip.io, xip.io, localtest.me, lvh.me)
+  if (
+    cleaned === "nip.io" ||
+    cleaned.endsWith(".nip.io") ||
+    cleaned === "sslip.io" ||
+    cleaned.endsWith(".sslip.io") ||
+    cleaned === "xip.io" ||
+    cleaned.endsWith(".xip.io") ||
+    cleaned === "localtest.me" ||
+    cleaned.endsWith(".localtest.me") ||
+    cleaned === "lvh.me" ||
+    cleaned.endsWith(".lvh.me")
+  ) {
+    return { blocked: true, range: "wildcard DNS-rebinding reflection domain" };
   }
 
   // IPv4 (including octal/hex/int obfuscation)

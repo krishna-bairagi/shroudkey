@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.7.0] - 2026-12-28
+
+### Added & Hardened
+- **Deterministic Property-Based Adversarial Fuzz Suite (`tests/fuzz/v170_property_fuzz.test.ts` — 4,751 assertions):** Fuzzes 2,500 SSRF URLs, 250 randomized 1B–47B SSE chunk-split streams (0 secret leaks, 0 UTF-16 corruption), and 1,000 malformed TOML/exfil inputs.
+- **Static Cloud-Metadata & DNS-Rebinding SSRF Hardening (`url-guard.ts`):** Fuzz testing caught that `metadata.google.internal`, `.internal`, `.nip.io`, `.sslip.io`, `.xip.io`, `.localtest.me`, and `.lvh.me` bypassed `validateOutboundUrl()` statically; now blocked unconditionally across CLI, proxy, SDK, and browser playground.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added

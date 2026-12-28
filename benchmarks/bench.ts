@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * ShroudKey v1.6.0 — Empirical Latency (p50/p95/p99) & Throughput Benchmark Suite.
+ * ShroudKey v1.7.0 — Empirical Latency (p50/p95/p99) & Throughput Benchmark Suite.
  * Run: `bun run bench` or `bun run benchmarks/bench.ts --json`
  */
 
@@ -137,7 +137,7 @@ async function main() {
 
   const report = {
     tool: "shroudkey",
-    version: "1.6.0",
+    version: "1.7.0",
     runtime: `Bun ${Bun.version} (${process.platform}/${process.arch})`,
     results,
   };
@@ -145,7 +145,7 @@ async function main() {
   if (process.argv.includes("--json")) {
     console.log(JSON.stringify(report, null, 2));
   } else {
-    console.log(`\nShroudKey v1.6.0 Benchmarks — ${report.runtime}\n`);
+    console.log(`\nShroudKey v1.7.0 Benchmarks — ${report.runtime}\n`);
     console.table(results);
   }
 }

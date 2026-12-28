@@ -1,7 +1,7 @@
 {
   "name": "shroudkey-monorepo",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Zero-Docker Ghost-Token Secret Broker, 3-Tier Egress Proxy, MCP Rug-Pull Firewall & Ed25519 Flight Recorder for AI Coding Agents.",
   "bin": {
     "shroudkey": "./dist/shroudkey.js"
