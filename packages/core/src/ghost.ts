@@ -343,13 +343,13 @@ export class GhostBroker {
       }
     }
 
-    // Also scrub newly minted temporary STS credentials (ASIA..., SecretAccessKey, SessionToken)
+    // Also scrub newly minted temporary STS credentials (ASIA..., SecretAccessKey, SessionToken), skipping already-scrubbed placeholders!
     const stsPatterns: Array<[RegExp, string, string]> = [
       [/\bASIA[0-9A-Z]{16}\b/g, "[SHROUDKEY_SCRUBBED_STS_KEY]", "AWS_STS_TEMP_KEY"],
-      [/(<SecretAccessKey>)([^<]+)(<\/SecretAccessKey>)/gi, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_SECRET"],
-      [/(<SessionToken>)([^<]+)(<\/SessionToken>)/gi, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_TOKEN"],
-      [/("SecretAccessKey"\s*:\s*")([^"]+)(")/g, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_SECRET"],
-      [/("SessionToken"\s*:\s*")([^"]+)(")/g, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_TOKEN"],
+      [/(<SecretAccessKey>)(?!\[SHROUDKEY_SCRUBBED\])([^<]+)(<\/SecretAccessKey>)/gi, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_SECRET"],
+      [/(<SessionToken>)(?!\[SHROUDKEY_SCRUBBED\])([^<]+)(<\/SessionToken>)/gi, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_TOKEN"],
+      [/("SecretAccessKey"\s*:\s*")(?!\[SHROUDKEY_SCRUBBED\])([^"]+)(")/g, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_SECRET"],
+      [/("SessionToken"\s*:\s*")(?!\[SHROUDKEY_SCRUBBED\])([^"]+)(")/g, "$1[SHROUDKEY_SCRUBBED]$3", "AWS_STS_TOKEN"],
     ];
     for (const [re, repl, label] of stsPatterns) {
       if (re.test(out)) {

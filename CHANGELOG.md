@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0] — 2026-12-28
+
+### Red-Team Hardening of SSE Stream Scrubber & Runnable Quickstart (Claude Opus Audit — P0-SK-A..B, P1s)
+- **AWS STS Streaming Holdback (`P0-SK-A`):** Holds emit boundary before unterminated `"SecretAccessKey":"...`, `"SessionToken":"...`, `<SecretAccessKey>...`, and `<SessionToken>...` openers (up to 16 KiB hard cap with fail-closed scrub+drop) so char-by-char SSE streams never leak STS credentials.
+- **UTF-16 Surrogate Safety (`P0-SK-B`):** Prevents splitting high/low UTF-16 surrogate pairs at `emitLen` (preserving astral emojis like `😀`), dynamically recomputes UTF-8 carry lengths, and skips already-scrubbed STS placeholders.
+- **Runnable SDK Quickstart:** Added `examples/quickstart.ts` (`bun run examples/quickstart.ts`) + `tests/integration/v140_stream_audit.test.ts` (`47/47` tests passing).
+
 ## [1.3.0] — 2026-12-28
 
 ### Cross-Chunk Sliding-Window SSE Streaming Secret Scrubber (P1-SK4)
