@@ -1,6 +1,6 @@
 {
   "name": "@shroudkey/core",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "type": "module",
   "description": "Zero-dependency Ghost-Token engine, policy compiler, multi-encoding leak scanner, AWS SigV4 re-signer, structural MCP rug-pull firewall, Dual-Lattice Trifecta & Ed25519 ledger.",
   "main": "./src/index.ts",

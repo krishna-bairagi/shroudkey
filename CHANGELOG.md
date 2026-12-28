@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.9.0] - 2026-12-28
+
+### Security Hardening (4th Independent Red-Team Audit — 6/6 P0s + P1 Closed)
+- **Hygiene Auditor Hardening (`hygiene-audit.ts`, `P0-SK-1..6`, `P1-SK-1`):** Replaced whole-line placeholder skip with per-token `matchAll` filtering, eliminated 4096B line truncation & `curl` O(n²) ReDoS, expanded live secret patterns (`sk-ant-oat01-`, `sk-admin-`, `AGE-SECRET-KEY-1`, PGP/encrypted PEM), added Windows `\` paths & Variation Selectors Supplement (`U+E0100–U+E01EF`), caught multi-stage pipes (`curl | base64 -d | bash`) & JSON-quoted `devcontainer.json` escapes (`"privileged": true`, `--net=host`), and maintained 0% FPR on comments/defensive prose.
+
 ## [1.8.0] - 2026-12-28
 
 ### Added

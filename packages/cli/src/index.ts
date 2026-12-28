@@ -45,7 +45,7 @@ import { buildSandboxedAgentEnv, detectHarnessName } from "./adapters/harnesses.
 import { runShroudDoctor } from "./doctor.ts";
 import { evaluatePreToolUseHook, installHarnessHook, type HookTarget, type PreToolUsePayload } from "./hooks.ts";
 
-const VERSION = "1.8.0";
+const VERSION = "1.9.0";
 
 function shroudDir(cwd: string): string {
   // Store vault, master key, SQLite flight DB & shadow git OUTSIDE the workspace!
