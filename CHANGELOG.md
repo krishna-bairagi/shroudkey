@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.6.0] - 2026-12-28
+
+### Added
+- **Reproducible Empirical Latency & Throughput Benchmark Suite (`benchmarks/bench.ts` + `bun run bench`):** Measures p50/p95/p99 and ops/s or MB/s across `GhostBroker` hydration/scrubbing (209k ops/s, p50 2.46 µs), Base64 exfil scanning (225k ops/s), egress evaluation (507k ops/s), 256B-chunked SSE stream scrubbing (48.6 MB/s), and MCP guard/config auditing (163k ops/s), with `--json` output and results documented in `README.md`.
+
 ## [1.5.0] - 2026-12-28
 
 ### Added
