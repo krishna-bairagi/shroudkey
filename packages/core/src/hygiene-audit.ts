@@ -176,7 +176,7 @@ export function auditAgentConfigHygiene(files: AgentConfigFileInput[]): AgentHyg
   };
 }
 
-export function buildAgentHygieneSarif(report: AgentHygieneReport, version = "1.9.0"): Record<string, unknown> {
+export function buildAgentHygieneSarif(report: AgentHygieneReport, version = "2.0.0"): Record<string, unknown> {
   const ruleMap = new Map<string, Record<string, unknown>>();
   for (const f of report.findings) {
     const id = `SHROUDKEY.${f.code}`;

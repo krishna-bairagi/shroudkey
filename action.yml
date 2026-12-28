@@ -45,6 +45,14 @@ inputs:
     description: "Optional v0.9.0 SARIF 2.1.0 output path for mcp-config audit findings (for GitHub Code Scanning)."
     required: false
     default: ""
+  hygiene-files:
+    description: "Optional v1.9.0 space-separated agent config/rules/compose files (.cursorrules, CLAUDE.md, devcontainer.json) to audit."
+    required: false
+    default: ""
+  hygiene-sarif:
+    description: "Optional v1.9.0 SARIF 2.1.0 output path for agent config hygiene findings."
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -67,6 +75,8 @@ runs:
         SHROUDKEY_MCP_MODE: ${{ inputs.mcp-mode }}
         SHROUDKEY_MCP_CONFIG: ${{ inputs.mcp-config }}
         SHROUDKEY_MCP_SARIF: ${{ inputs.mcp-sarif }}
+        SHROUDKEY_HYGIENE_FILES: ${{ inputs.hygiene-files }}
+        SHROUDKEY_HYGIENE_SARIF: ${{ inputs.hygiene-sarif }}
         SHROUDKEY_ACTION_PATH: ${{ github.action_path }}
         SHROUDKEY_WORKSPACE: ${{ github.workspace }}
       run: |
@@ -100,4 +110,17 @@ runs:
             MCP_ARGS+=("--sarif" "$(resolve_path "$SHROUDKEY_MCP_SARIF")")
           fi
           bun run --no-env-file "$SHROUDKEY_ACTION_PATH/packages/cli/src/index.ts" "${MCP_ARGS[@]}"
+        fi
+        if [ -n "$SHROUDKEY_HYGIENE_FILES" ]; then
+          HYG_ARGS=("audit-hygiene")
+          while IFS= read -r line; do
+            for token in $line; do
+              [[ -z "$token" ]] && continue
+              HYG_ARGS+=("$(resolve_path "$token")")
+            done
+          done <<< "$SHROUDKEY_HYGIENE_FILES"
+          if [ -n "$SHROUDKEY_HYGIENE_SARIF" ]; then
+            HYG_ARGS+=("--sarif" "$(resolve_path "$SHROUDKEY_HYGIENE_SARIF")")
+          fi
+          bun run --no-env-file "$SHROUDKEY_ACTION_PATH/packages/cli/src/index.ts" "${HYG_ARGS[@]}"
         fi

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.0.0] - 2026-12-28
+
+### Added — Enterprise Agent-Safety Platform Milestone
+- **GitHub Action Agent-Hygiene Gate (`action.yml`):** Added `hygiene-files` and `hygiene-sarif` inputs wiring `shroudkey audit-hygiene --sarif` into hardened `--no-env-file` CI workflows for native GitHub Code Scanning.
+- **Interactive Rules & Docker Hygiene Auditor in Live Playground:** Runs real red-team-hardened `auditAgentConfigHygiene()` directly in the browser on inline-commented live keys, Windows `.cursorrules` Variation Selector backdoors, chained `curl | base64 -d | bash`, and JSON `"privileged": true` `devcontainer.json` with 0 CSP violations.
+
 ## [1.9.0] - 2026-12-28
 
 ### Security Hardening (4th Independent Red-Team Audit — 6/6 P0s + P1 Closed)
