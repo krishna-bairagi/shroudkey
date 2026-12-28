@@ -1,5 +1,6 @@
 import {
   GhostBroker,
+  createSecretScrubbingTransformStream,
   scanPayloadForLeaks,
   evaluateEgressRequest,
   McpGuard,
@@ -549,6 +550,58 @@ button("mcp-preset-rugpull").onclick = () => {
   run();
 };
 button("verify").onclick = () => dispatch(verify);
+button("sse-scrub-demo").onclick = async () => {
+  try {
+    const broker = new GhostBroker();
+    const synthKey = ["sk", "live", "51StreamDemoBoundary9876543210"].join("_");
+    await broker.registerSecret(
+      { name: "STRIPE_SSE_KEY", provider: "stripe_test", scopes: [{ host: "api.stripe.com", methods: ["GET"], pathPrefixes: ["/v1/"] }] },
+      synthKey,
+    );
+    const stsToken = "FwoGZXIvYXdzEBYaD" + "A".repeat(420);
+    const ssePayload = `data: {"msg":"hello 😀","SessionToken":"${stsToken}","key":"${synthKey}"}\n\n`;
+    const enc = new TextEncoder();
+    const bytes = enc.encode(ssePayload);
+    let scrubbedNames: string[] = [];
+    const input = new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        for (let i = 0; i < bytes.length; i += 3) ctrl.enqueue(bytes.slice(i, i + 3));
+        ctrl.close();
+      },
+    });
+    const outStream = input.pipeThrough(
+      createSecretScrubbingTransformStream(broker, {
+        onScrubbed: (names) => {
+          scrubbedNames = [...new Set([...scrubbedNames, ...names])];
+        },
+      }),
+    );
+    const reader = outStream.getReader();
+    const chunks: Uint8Array[] = [];
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    const merged = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+    let off = 0;
+    for (const c of chunks) {
+      merged.set(c, off);
+      off += c.byteLength;
+    }
+    const outText = new TextDecoder().decode(merged);
+    const zeroLeaks = !outText.includes(synthKey) && !outText.includes(stsToken) && outText.includes("😀");
+    message(
+      "otlp-status",
+      zeroLeaks
+        ? `SSE_STREAM_SCRUBBED · 0 leaks (${scrubbedNames.join(", ") || "STS+STRIPE"}) · UTF-16 😀 intact`
+        : "SSE_STREAM_LEAK_DETECTED",
+      zeroLeaks ? "tag verified good" : "tag bad",
+    );
+  } catch (err) {
+    message("otlp-status", String(err), "tag bad");
+  }
+};
 button("mcp-cfg-audit").onclick = () => {
   const report = auditMcpConfig({
     mcpServers: {

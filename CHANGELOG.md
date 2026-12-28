@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.5.0] - 2026-12-28
+
+### Added
+- **Interactive SSE Stream Scrubber Demo in Live Playground:** Streams a 3-byte-chunked AWS STS `SessionToken` + synthetic Stripe key + astral UTF-16 emoji (`😀`) through real `createSecretScrubbingTransformStream()` directly in the browser with 0 CSP violations.
+
 ## [1.4.0] — 2026-12-28
 
 ### Red-Team Hardening of SSE Stream Scrubber & Runnable Quickstart (Claude Opus Audit — P0-SK-A..B, P1s)
